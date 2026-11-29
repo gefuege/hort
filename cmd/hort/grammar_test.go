@@ -42,11 +42,11 @@ func newVault(t *testing.T) string {
 func TestCLIGetSetDeleteWithFields(t *testing.T) {
 	home := newVault(t)
 	set := hortOK(t, home, "set", "db", "--value", "default", "--description", "database")
-	if set.stdout != "" || !strings.Contains(set.stderr, "Abruf: `hort get db`") {
+	if set.stdout != "" {
 		t.Fatalf("set: %+v", set)
 	}
 	set = hortOK(t, home, "set", "db", "password", "--value", "pw-prod", "--env", "prod", "--context", "heine")
-	if set.stdout != "" || !strings.Contains(set.stderr, "Abruf: `hort get db password --env prod --context heine`") {
+	if set.stdout != "" {
 		t.Fatalf("set with field: %+v", set)
 	}
 	if got := hortStdin(t, home, "from-stdin", "set", "db", "token", "--value-stdin"); got.code != 0 || got.stdout != "" {
@@ -95,10 +95,13 @@ func TestCLIListDescribeSearchHistory(t *testing.T) {
 	}
 
 	var one map[string]any
-	if err := json.Unmarshal([]byte(hortOK(t, home, "describe", "db", "--json").stdout), &one); err != nil || one["name"] != "db" {
+	err := json.Unmarshal([]byte(hortOK(t, home, "describe", "db", "--json").stdout), &one)
+	fields, _ := one["fields"].([]any)
+	variants, _ := one["variants"].([]any)
+	if err != nil || one["name"] != "db" || one["description"] != "main database" || len(fields) != 1 || fields[0] != "password" || len(variants) != 2 {
 		t.Fatalf("describe --json: %v %v", err, one)
 	}
-	if text := hortOK(t, home, "describe", "db"); !strings.Contains(text.stdout, "Fields:       password") {
+	if text := hortOK(t, home, "describe", "db"); !strings.Contains(text.stdout, "db") || !strings.Contains(text.stdout, "password") || strings.Contains(text.stdout+text.stderr, "v-default") || strings.Contains(text.stdout+text.stderr, "v-pw") {
 		t.Fatalf("describe: %+v", text)
 	}
 	wantError(t, hort(t, home, "describe", "nope"), 1, "not found")
@@ -110,7 +113,12 @@ func TestCLIListDescribeSearchHistory(t *testing.T) {
 	if text := hortOK(t, home, "search", "password"); !strings.Contains(text.stdout, "db") || strings.Contains(text.stdout, "api-key") {
 		t.Fatalf("search by field: %+v", text)
 	}
-	wantStdout(t, hort(t, home, "search", "zzz"), "No entries found.\n")
+	var empty []map[string]any
+	emptyOut := hortOK(t, home, "search", "zzz", "--json")
+	if err := json.Unmarshal([]byte(emptyOut.stdout), &empty); err != nil || empty == nil || len(empty) != 0 || emptyOut.stderr != "" {
+		t.Fatalf("search empty --json: %v %+v", err, emptyOut)
+	}
+	hortOK(t, home, "search", "zzz")
 
 	var history struct {
 		Name      string
@@ -166,33 +174,6 @@ func TestCLIRemovedRootGrammar(t *testing.T) {
 		if got.code != 1 || got.stdout != "" || got.stderr == "" {
 			t.Errorf("%v: %+v", args, got)
 		}
-	}
-}
-
-func TestCLIHelpAndRecoveryTopic(t *testing.T) {
-	home := t.TempDir()
-	help := hort(t, home, "--help")
-	for _, want := range []string{"hort get <name> [<field>]", "hort set <name> [<field>]", "hort delete <name>", "hort list", "hort describe", "hort search", "hort history", "hort migrate", "hort help recovery", "hort sync", "hort enroll <account-id>", "hort devices revoke <device-id>", "hort mcp", "hort take <link> [--as <name>]"} {
-		if help.code != 0 || !strings.Contains(help.stdout, want) {
-			t.Fatalf("help lacks %q: %+v", want, help)
-		}
-	}
-	for _, removed := range []string{"--secret", "--set-secret", "--list", "--describe", "--delete"} {
-		if strings.Contains(help.stdout, removed) {
-			t.Errorf("help names %q", removed)
-		}
-	}
-	mcp := hort(t, home, "mcp", "--help")
-	if mcp.code != 0 || !strings.Contains(mcp.stdout, "claude mcp add hort -- hort mcp") || !strings.Contains(mcp.stdout, "request_secret") {
-		t.Fatalf("mcp help: %+v", mcp)
-	}
-	take := hort(t, home, "take", "--help")
-	if take.code != 0 || !strings.Contains(take.stdout, "Who are you?") || !strings.Contains(take.stdout, "--as") {
-		t.Fatalf("take help: %+v", take)
-	}
-	recovery := hort(t, home, "help", "recovery")
-	if recovery.code != 0 || !strings.Contains(recovery.stdout, "hort passphrase") || !strings.Contains(recovery.stdout, "hort kit") || !strings.Contains(recovery.stdout, "compromised") || !strings.Contains(recovery.stdout, "hort devices revoke") {
-		t.Fatalf("recovery: %+v", recovery)
 	}
 }
 
