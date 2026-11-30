@@ -561,7 +561,21 @@ function sessionBar(): void {
 function windowBar(view: View): void {
   const title = document.querySelector(".win-bar .title");
   const tabs = document.querySelector(".win-bar .tabs");
-  if (title) title.textContent = `hort — ${view === "share" && !help ? "shared secret" : sessionOnly(view) ? view : !unlocked ? (signedIn || rememberedAccount() ? "locked" : "sign in") : help ? "help" : view}`;
+  const label =
+    view === "share" && !help
+      ? "secure link"
+      : sessionOnly(view)
+        ? view
+        : !unlocked
+          ? signedIn || rememberedAccount()
+            ? "locked"
+            : "sign in"
+          : help
+            ? "help"
+            : view === "request"
+              ? "agent request"
+              : view;
+  if (title) title.textContent = `hort — ${label}`;
   if (!tabs) return;
   const views: Tab[] = ["vault", "devices", "access"];
   if (requestPath) views.push("request");
@@ -890,17 +904,20 @@ function helpView(body: HTMLElement): void {
         requestPath ? k("g r", "the open request") : null,
         k("?", "this help"),
         k("esc", "close help"),
-        h("li", { class: "help-h" }, "// in a list"),
+        h("li", { class: "help-h" }, "// vault & lists"),
         k("/", "filter"),
         k("↑ ↓", "select"),
-        k("enter", "show or hide value"),
+        k("⏎", "open secret detail, or show / hide value"),
         k("c", "copy, clears after 30 s"),
         k("e", "edit"),
         k("s", "share by link"),
+        k("a", "ask / request a secret by link"),
         k("n", "new secret"),
         k("r", "refresh"),
-        k("d", "delete value, or revoke a device or passkey"),
+        k("d", "delete secret or value, or revoke a device or passkey"),
         k("y a n", "answer the inline question"),
+        k("⌘ ⏎", "save changes in detail pane"),
+        k("esc", "close detail, cancel edit, or clear filter"),
         h("li", { class: "help-h" }, "// access"),
         k("p", "add a passkey"),
         k("k", "print the Emergency Kit after a kit unlock"),
@@ -922,7 +939,7 @@ function render(path = location.pathname): void {
   document.getElementById("kit")?.remove();
   sessionBar();
   windowBar(view);
-  document.title = `${view === "share" && !help ? "Shared secret" : sessionOnly(view) ? "Devices" : !unlocked ? "Sign in" : help ? "Help" : view === "request" ? "Secret request" : view[0].toUpperCase() + view.slice(1)} – Hort`;
+  document.title = `${view === "share" && !help ? "Secure link" : sessionOnly(view) ? "Devices" : !unlocked ? "Sign in" : help ? "Help" : view === "request" ? "Agent request" : view[0].toUpperCase() + view.slice(1)} – Hort`;
   const first = notice;
   notice = null;
   let run: void | Promise<void>;
