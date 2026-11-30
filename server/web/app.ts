@@ -466,7 +466,7 @@ function keys(root: HTMLElement, handle: (e: KeyboardEvent) => boolean | void): 
 const promptLine = (cmd: string) => h("div", { class: "prompt static" }, h("span", { class: "ps1" }, "> ", h("span", { class: "cmd" }, cmd)));
 
 function foot(out: ReturnType<typeof status>, hints: string[][]): HTMLElement {
-  return h("div", { class: "foot" }, out.el, h("div", { class: "hints", "aria-label": "Keyboard shortcuts" }, ...hints.map(([k, what]) => h("span", {}, h("kbd", {}, k), what))));
+  return h("div", { class: "foot" }, out.el, h("div", { class: "hints", "aria-label": "Keyboard shortcuts" }, ...hints.map(([k, what]) => h("span", {}, h("kbd", {}, k), " ", what))));
 }
 
 const NAV_HINTS = [["g v·d·a", "switch"], ["?", "help"]];
@@ -559,23 +559,7 @@ function sessionBar(): void {
 // --- title bar: title and tabs
 
 function windowBar(view: View): void {
-  const title = document.querySelector(".win-bar .title");
-  const tabs = document.querySelector(".win-bar .tabs");
-  const label =
-    view === "share" && !help
-      ? "secure link"
-      : sessionOnly(view)
-        ? view
-        : !unlocked
-          ? signedIn || rememberedAccount()
-            ? "locked"
-            : "sign in"
-          : help
-            ? "help"
-            : view === "request"
-              ? "agent request"
-              : view;
-  if (title) title.textContent = `hort — ${label}`;
+  const tabs = document.querySelector(".tabs");
   if (!tabs) return;
   const views: Tab[] = ["vault", "devices", "access"];
   if (requestPath) views.push("request");
@@ -588,7 +572,6 @@ function windowBar(view: View): void {
             v === "request" ? h("span", { class: "new", "aria-hidden": "true" }) : null,
             kitLocked(v) ? h("span", { class: "lock", "aria-hidden": "true" }, "🔒\uFE0E") : null,
             v,
-            h("kbd", {}, `g ${v[0]}`),
           ),
         )
       : []),
@@ -605,7 +588,7 @@ function go(view: Tab): void {
 
 // The passkey button: signs in, unlocks where the passkey can, then `done`.
 function passkeyButton(label: string, out: ReturnType<typeof status>, done: () => void): HTMLButtonElement {
-  const button = h("button", { class: "tbtn tbtn-primary tbtn-big", type: "button", id: "unlock-btn" }, h("kbd", {}, "⏎"), label);
+  const button = h("button", { class: "tbtn tbtn-primary tbtn-big", type: "button", id: "unlock-btn" }, label);
   action(button, out, async () => {
     if (!window.PublicKeyCredential) throw new Error("This browser does not support passkeys.");
     out.set("Waiting for your passkey …");
@@ -620,7 +603,7 @@ function passkeyButton(label: string, out: ReturnType<typeof status>, done: () =
 // Vault and devices after a kit unlock without a session: say why and the way forward.
 function kitLockedView(body: HTMLElement, view: View): void {
   const out = status(true);
-  const register = h("button", { class: "tbtn tbtn-primary tbtn-big", type: "button", onclick: () => go("access") }, h("kbd", {}, "p"), "register a passkey");
+  const register = h("button", { class: "tbtn tbtn-primary tbtn-big", type: "button", onclick: () => go("access") }, "register a passkey");
   const root = h(
     "div",
     { class: "console-view" },
@@ -657,7 +640,7 @@ function unlockView(body: HTMLElement, view: View): void {
   const out = status();
   const button = passkeyButton(known ? "unlock with passkey" : "sign in with passkey", out, () => render());
   signInNow = () => button.click();
-  const kitButton = h("button", { class: "tbtn", type: "button", onclick: () => openKit(true) }, h("kbd", {}, "k"), "unlock with Emergency Kit");
+  const kitButton = h("button", { class: "tbtn", type: "button", onclick: () => openKit(true) }, "unlock with Emergency Kit");
   const root = h(
     "div",
     { class: "console-view" },
@@ -697,8 +680,8 @@ function kitView(body: HTMLElement, view: View): void {
   const accountInput = h("input", { autocomplete: "username", spellcheck: false, value: prefill, required: true });
   const keyInput = h("input", { autocomplete: "off", spellcheck: false, required: true, placeholder: "H4-XXXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X" });
   const passInput = h("input", { type: "password", autocomplete: "current-password", required: true });
-  const submit = h("button", { class: "tbtn tbtn-primary tbtn-big", type: "submit" }, h("kbd", {}, "⏎"), "unlock");
-  const back = window.PublicKeyCredential ? h("button", { class: "tbtn", type: "button", onclick: () => openKit(false) }, h("kbd", {}, "esc"), "back to passkey") : null;
+  const submit = h("button", { class: "tbtn tbtn-primary tbtn-big", type: "submit" }, "unlock");
+  const back = window.PublicKeyCredential ? h("button", { class: "tbtn", type: "button", onclick: () => openKit(false) }, "back to passkey") : null;
   const form = h(
     "form",
     {},
@@ -764,7 +747,7 @@ function accessView(body: HTMLElement, first: typeof notice): void {
   const viaKit = kit !== null;
   const out = status();
 
-  const registerButton = h("button", { class: `tbtn tbtn-big${viaKit && signedIn ? " tbtn-primary" : ""}`, type: "button" }, h("kbd", {}, "p"), viaKit ? "register a passkey" : "add another passkey");
+  const registerButton = h("button", { class: `tbtn tbtn-big${viaKit && signedIn ? " tbtn-primary" : ""}`, type: "button" }, viaKit ? "register a passkey" : "add another passkey");
   action(registerButton, out, async () => {
     if (!window.PublicKeyCredential) throw new Error("This browser does not support passkeys.");
     out.set("Waiting for your passkey …");
@@ -869,7 +852,7 @@ function accessView(body: HTMLElement, first: typeof notice): void {
       viaKit
         ? h("p", {}, "Print the kit with the values you just entered. Nothing is stored.")
         : h("p", {}, "Your Emergency Kit holds your account ID and Secret Key. You can print it again right after unlocking with it."),
-      viaKit && h("div", { class: "row-actions" }, h("button", { class: "tbtn", type: "button", onclick: print }, h("kbd", {}, "k"), "print Emergency Kit")),
+      viaKit && h("div", { class: "row-actions" }, h("button", { class: "tbtn", type: "button", onclick: print }, "print Emergency Kit")),
     ),
     foot(out, [["p", "add passkey"], ...(viaKit ? [["k", "print kit"]] : []), ...NAV_HINTS]),
   );

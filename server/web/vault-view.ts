@@ -507,7 +507,7 @@ export function buildEditorChanges(params: {
 let inputs = 0;
 
 type PanelState = {
-  kind: "edit" | "share" | "review" | "pending";
+  kind: "view" | "edit" | "share" | "review" | "pending";
   name: string | null;
   sync?: () => void;
   dirty?: () => boolean;
@@ -526,7 +526,7 @@ type ShareSource = {
 
 export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
   const { h, messageOf } = host;
-  const body = h("div", {});
+  const body = h("div", { class: "vault-host" });
   const signInPrompt = (text?: string) => {
     body.replaceChildren(text ? h("p", { class: "ink" }, text) : "");
     host.login(body);
@@ -570,49 +570,58 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
   let shares = new Map<string, OwnShare[]>();
   let deleting = false;
 
-  const filter = h("input", { id: "vault-filter", type: "search", placeholder: "filter by name, field, scope, note …", autocomplete: "off", spellcheck: false, "aria-label": "Filter secrets" });
-  const refreshButton = h("button", { class: "tbtn", type: "button", title: "Refresh (r)" }, h("kbd", {}, "r"), h("span", { class: "lbl" }, "refresh"), h("span", { class: "ico", "aria-hidden": "true" }, "↻"));
-  const newButton = h("button", { class: "tbtn tbtn-primary", type: "button", title: "New secret (n)" }, h("kbd", {}, "n"), h("span", { class: "lbl" }, "new"), h("span", { class: "ico", "aria-hidden": "true" }, "+ new"));
-  const askButton = h("button", { class: "tbtn", type: "button", title: "Request a new secret (a)" }, h("kbd", {}, "a"), h("span", { class: "lbl" }, "↗ ask"), h("span", { class: "ico", "aria-hidden": "true" }, "↗ ask"));
-  const count = h("span", {});
-  const synced = h("span", {});
-  const bannerWrap = h("div", {});
+  const filter = h("input", { id: "vault-filter", type: "search", placeholder: "filter secrets …", autocomplete: "off", spellcheck: false, "aria-label": "Filter secrets" });
+  const refreshButton = h("button", { class: "tbtn", type: "button", title: "Refresh (r)" }, h("span", { class: "lbl" }, "Refresh"), h("span", { class: "ico", "aria-hidden": "true" }, "↻"));
+  const askButton = h("button", { class: "tbtn", type: "button", title: "Request a new secret (a)" }, h("span", { class: "lbl" }, "↗ Ask"), h("span", { class: "ico", "aria-hidden": "true" }, "↗"));
+  const newButton = h("button", { class: "tbtn tbtn-primary", type: "button", title: "New secret (n)" }, h("span", { class: "lbl" }, "+ New"), h("span", { class: "ico", "aria-hidden": "true" }, "+"));
+  const count = h("span", { class: "meta-count" });
+  const synced = h("span", { class: "meta-synced" });
+  const bannerWrap = h("div", { class: "banner-wrap" });
   const list = h("ul", { class: "secret-list", "aria-label": "Secrets" });
-  const detailPane = h("div", { class: "detail-pane" });
-  const splitLayout = h("div", { class: "split-layout" }, list, detailPane);
+  const listPane = h("aside", { class: "list-pane" }, bannerWrap, list);
+  const detailPane = h("section", { class: "detail-pane", "aria-label": "Secret details" });
+  const splitLayout = h("div", { class: "split-layout" }, listPane, detailPane);
   const statusLine = h("p", { class: "v-status status", role: "status", "aria-live": "polite" });
   const root = h(
     "div",
-    { class: "console-view" },
-    h("div", { class: "prompt" }, h("label", { class: "ps1", htmlFor: filter.id }, "> ", h("span", { class: "cmd" }, "hort list")), filter, refreshButton, newButton, askButton),
-    h("div", { class: "meta" }, count, synced),
-    bannerWrap,
+    { class: "console-view vault-shell" },
+    h(
+      "div",
+      { class: "vault-bar" },
+      h("div", { class: "prompt" }, h("label", { class: "ps1", htmlFor: filter.id }, "> ", h("span", { class: "cmd" }, "hort")), filter),
+      h(
+        "div",
+        { class: "vault-actions" },
+        h("span", { class: "meta-inline" }, count, synced),
+        refreshButton,
+        askButton,
+        newButton,
+      ),
+    ),
     splitLayout,
     h(
       "div",
-      { class: "foot" },
+      { class: "foot app-foot" },
       statusLine,
       h(
         "div",
         { class: "hints", "aria-label": "Keyboard shortcuts" },
         ...[
           ["/", "filter"],
-          ["↑ ↓", "select"],
-          ["enter", "open"],
+          ["↑↓", "select"],
+          ["⏎", "open"],
+          ["e", "edit"],
           ["c", "copy"],
           ["s", "share"],
-          ["d", "delete"],
           ["n", "new"],
           ["a", "ask"],
-          ["r", "refresh"],
-          ["esc", "close"],
-          ["g v·d·a", "switch"],
+          ["esc", "back"],
           ["?", "help"],
-        ].map(([k, what]) => h("span", {}, h("kbd", {}, k), what)),
+        ].map(([k, what]) => h("span", { class: "hint-item" }, h("span", { class: "hint-key" }, k), " ", what)),
       ),
     ),
   );
-  const markSynced = () => (synced.textContent = `synced ${formatTime(Date.now())}`);
+  const markSynced = () => (synced.textContent = ` · synced ${formatTime(Date.now())}`);
   const active = () => root.isConnected && live();
 
   let countdown: number | undefined;
@@ -655,17 +664,18 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     const ready = answeredShares();
     if (!ready.length) {
       bannerWrap.replaceChildren();
+      bannerWrap.hidden = true;
       return;
     }
+    bannerWrap.hidden = false;
     const items = h(
       "span",
       { class: "review-items" },
       ...ready.map((s) =>
         h(
-          "span",
-          {},
-          `${s.name} (${s.recipient}) `,
-          h("button", { class: "tlink", type: "button", onclick: () => openReview(s) }, "review →"),
+          "button",
+          { class: "tlink review-link", type: "button", onclick: () => openReview(s) },
+          `${s.name} (${s.recipient}) →`,
         ),
       ),
     );
@@ -673,7 +683,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
       h(
         "div",
         { class: "review-banner", role: "region", "aria-label": "Answers ready to review" },
-        h("span", {}, `● ${ready.length} ${ready.length === 1 ? "answer" : "answers"} ready to review`),
+        h("span", { class: "review-dot-label" }, h("span", { class: "dot-accent", "aria-hidden": "true" }, "●"), `${ready.length} ${ready.length === 1 ? "answer" : "answers"} ready`),
         items,
       ),
     );
@@ -682,7 +692,12 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
   function drawDetailEmpty(): void {
     detailPane.className = "detail-pane";
     detailPane.replaceChildren(
-      h("div", { class: "detail-empty" }, h("p", {}, "Select a secret to inspect or edit."), h("p", { class: "muted" }, "Press ", h("code", {}, "n"), " to create one or ", h("code", {}, "a"), " to request values.")),
+      h(
+        "div",
+        { class: "detail-inner detail-empty" },
+        h("p", { class: "empty-title" }, "Select a secret to inspect."),
+        h("p", { class: "muted" }, "Press ", h("code", {}, "e"), " to edit, ", h("code", {}, "n"), " to create a new secret, or ", h("code", {}, "a"), " to request values by link."),
+      ),
     );
     splitLayout.classList.remove("has-detail");
   }
@@ -690,8 +705,9 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
   function setDetail(next: PanelState, content: HTMLElement): void {
     panel?.cleanup?.();
     panel = next;
-    detailPane.className = "detail-pane editor";
-    detailPane.replaceChildren(content);
+    detailPane.className = next.kind === "view" ? "detail-pane" : "detail-pane editor";
+    detailPane.replaceChildren(h("div", { class: "detail-inner" }, content));
+    detailPane.scrollTop = 0;
     splitLayout.classList.add("has-detail");
   }
 
@@ -722,18 +738,18 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
 
     count.textContent =
       result.secrets === 0
-        ? ""
+        ? "0 secrets"
         : filter.value.trim()
-          ? `${shown.length} of ${result.secrets} secrets · ${result.values} values`
-          : `${result.secrets} ${result.secrets === 1 ? "secret" : "secrets"} · ${result.values} ${result.values === 1 ? "value" : "values"}`;
-    if (v.skipped) count.textContent += ` · ${v.skipped} unreadable ${v.skipped === 1 ? "revision" : "revisions"} skipped`;
+          ? `${shown.length} / ${result.secrets} secrets`
+          : `${result.secrets} ${result.secrets === 1 ? "secret" : "secrets"}`;
+    if (v.skipped) count.textContent += ` · ${v.skipped} skipped`;
 
     const items: HTMLElement[] = [];
     if (result.secrets === 0 && !pendingOnly.length) {
-      const add = h("button", { class: "tbtn tbtn-primary", type: "button", onclick: () => openEditor(null) }, "+ new secret");
-      items.push(h("li", { class: "empty" }, h("p", {}, "No secrets yet."), h("p", {}, "Press ", h("code", {}, "n"), " or ", add, " to add one, or ", h("code", {}, "a"), " to request values.")));
+      const add = h("button", { class: "tbtn tbtn-primary", type: "button", onclick: () => openEditor(null) }, "+ New secret");
+      items.push(h("li", { class: "empty" }, h("p", {}, "No secrets yet."), h("p", {}, add)));
     } else if (!shown.length && !pendingOnly.length) {
-      items.push(h("li", { class: "empty" }, h("p", {}, `No secret matches “${filter.value.trim()}”.`), h("p", {}, h("code", {}, "esc"), " clears the filter.")));
+      items.push(h("li", { class: "empty" }, h("p", {}, `No secret matches “${filter.value.trim()}”.`), h("p", {}, "Press Esc to clear the filter.")));
     }
 
     const tabbable = selected ?? shown[0]?.id ?? pendingOnly[0];
@@ -747,47 +763,35 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     const sel = r.id === selected;
     const activeShares = activeSharesFor(r.name);
     const answered = activeShares.find((s) => s.kind === "request" && s.state === "answered");
+    const openReq = activeShares.find((s) => s.kind === "request" && s.state === "open");
+    const openShareItem = activeShares.find((s) => s.kind === "share" && s.state === "open");
     const li = h("li", {
       class: `secret-row${sel ? " sel" : ""}${answered ? " has-answer" : ""}`,
       tabIndex: tabbable ? 0 : -1,
       "aria-label": rowLabel(r),
+      "aria-selected": String(sel),
     });
 
     if (confirming === r.id) {
-      const no = h("button", { class: "no", type: "button", onclick: () => closeConfirm() }, h("u", {}, "n"), " keep");
-      const yes = h("button", { class: "yes", type: "button", onclick: () => void deleteGuarded(() => removeEntry(r.name)) }, h("u", {}, "y"), " delete");
-      li.append(h("span", { class: "confirm" }, h("span", { class: "q" }, `delete secret ${r.name} with all its values?`), no, yes));
+      const no = h("button", { class: "no", type: "button", onclick: () => closeConfirm() }, "keep");
+      const yes = h("button", { class: "yes", type: "button", onclick: () => void deleteGuarded(() => removeEntry(r.name)) }, "delete");
+      li.append(h("span", { class: "confirm" }, h("span", { class: "q" }, `Delete ${r.name}?`), no, yes));
     } else {
-      const nowS = Date.now() / 1000;
-      const latestShare = answered ?? activeShares[0];
-      const shareText = answered ? `● answer (${answered.recipient})` : latestShare ? shareTag(latestShare, nowS) : null;
       const nonBase = r.scopes.filter((k) => k !== "*:*");
-      const fieldSummary = r.fields.length > 1 ? `${r.fields.length}f` : r.fields.length === 1 && foldKey(r.fields[0]) !== "default" ? r.fields[0] : "";
-      const scopeSummary = nonBase.length > 2 ? `${nonBase.length} scopes` : nonBase.map((k) => scopeLabel(k)).join(" · ");
-      const metaParts = [fieldSummary, scopeSummary].filter(Boolean);
-      const copyable = primaryValue(r.name);
-      const actBtn = (key: string, label: string, runAct: () => void, cls?: string) =>
-        h("button", { type: "button", class: cls, onclick: () => runAct() }, h("u", {}, key), ` ${label}`);
+      let flag: HTMLElement | null = null;
+      if (answered) {
+        flag = h("span", { class: "sr-flag answer", title: `Answer from ${answered.recipient}` }, "● answer");
+      } else if (openReq) {
+        flag = h("span", { class: "sr-flag shared", title: `Requested from ${openReq.recipient}` }, "pending");
+      } else if (openShareItem) {
+        flag = h("span", { class: "sr-flag shared", title: `Shared with ${openShareItem.recipient}` }, "shared");
+      } else if (nonBase.length > 0) {
+        flag = h("span", { class: "sr-flag muted", title: nonBase.map((k) => scopeLabel(k)).join(", ") }, `${nonBase.length} ${nonBase.length === 1 ? "scope" : "scopes"}`);
+      }
 
       li.append(
-        h(
-          "span",
-          { class: "sr-top" },
-          h("span", { class: "sr-name", title: r.name }, ...nameNodes(r.name, r.prefix)),
-          metaParts.length
-            ? h("span", { class: "sr-meta", title: [r.fields.join(", "), r.scopes.map((k) => scopeLabel(k)).join(" · ")].filter(Boolean).join(" | ") }, metaParts.join(" · "))
-            : null,
-          shareText ? h("span", { class: `sr-status${answered ? "" : " shared"}`, title: shareText }, shareText) : null,
-        ),
-        ...(r.description ? [h("span", { class: "sr-desc", title: r.description }, r.description)] : []),
-        h(
-          "span",
-          { class: "sr-act" },
-          answered ? h("button", { type: "button", onclick: () => openReview(answered) }, "review") : null,
-          copyable ? actBtn("c", "copy", () => void copySecret(r.name, copyable)) : null,
-          actBtn("s", "share", () => openShare(r.name)),
-          actBtn("d", "delete", () => askDelete(r.id), "danger"),
-        ),
+        h("span", { class: "sr-name", title: r.name }, ...nameNodes(r.name, r.prefix)),
+        ...(flag ? [flag] : []),
       );
     }
 
@@ -798,8 +802,12 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     li.addEventListener("focus", () => {
       if (selected === r.id || confirming) return;
       selected = r.id;
-      for (const x of list.querySelectorAll(".secret-row.sel")) x.classList.remove("sel");
+      for (const x of list.querySelectorAll(".secret-row.sel")) {
+        x.classList.remove("sel");
+        x.setAttribute("aria-selected", "false");
+      }
       li.classList.add("sel");
+      li.setAttribute("aria-selected", "true");
     });
     return li;
   }
@@ -814,24 +822,13 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
       class: `secret-row${sel ? " sel" : ""}${answered ? " has-answer" : ""}`,
       tabIndex: tabbable ? 0 : -1,
       "aria-label": name,
+      "aria-selected": String(sel),
     });
-    const nowS = Date.now() / 1000;
-    const shareText = answered ? `● answer (${s.recipient})` : (shareTag(s, nowS) ?? "");
-    const scopeText = s.env || s.context ? scopeLabel(lookupKey(s.env, s.context)) : "";
+    const flagText = answered ? "● answer" : s.state === "open" ? "pending" : shareTag(s, Date.now() / 1000) ?? "";
+    const flagEl = flagText ? h("span", { class: `sr-flag ${answered ? "answer" : "shared"}` }, flagText) : null;
     li.append(
-      h(
-        "span",
-        { class: "sr-top" },
-        h("span", { class: "sr-name", title: name }, ...breakable(name)),
-        scopeText ? h("span", { class: "sr-meta" }, scopeText) : null,
-        shareText ? h("span", { class: `sr-status${answered ? "" : " shared"}`, title: shareText }, shareText) : null,
-      ),
-      h(
-        "span",
-        { class: "sr-act" },
-        answered ? h("button", { type: "button", onclick: () => openReview(s) }, "review") : null,
-        s.state === "open" ? h("button", { type: "button", class: "danger", onclick: () => void revoke(s) }, "revoke") : null,
-      ),
+      h("span", { class: "sr-name", title: name }, ...breakable(name)),
+      ...(flagEl ? [flagEl] : []),
     );
     li.addEventListener("click", (e) => {
       if ((e.target as Element).closest("button")) return;
@@ -867,7 +864,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
       return;
     }
     const deadline = Date.now() + CLIPBOARD_S * 1000;
-    const tick = () => show(`copied ${name} · ${item.field} · clipboard clears in ${secondsLeft(deadline)} s`, "ok");
+    const tick = () => show(`Copied ${name} · ${item.field} — clipboard clears in ${secondsLeft(deadline)}s`, "ok");
     say("");
     tick();
     countdown = window.setInterval(() => {
@@ -885,7 +882,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     }
     await loadShares();
     if (panel?.name && foldKey(panel.name) === foldKey(s.name) && (panel.kind === "review" || panel.kind === "pending")) {
-      if (current(entryOf(v.entries, s.name).revisions).visible) openEditor(s.name);
+      if (current(entryOf(v.entries, s.name).revisions).visible) openRead(s.name);
       else clearDetail();
     }
     draw();
@@ -893,7 +890,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
   }
 
   function selectAndOpen(id: string, name: string): void {
-    if (panel?.kind === "edit" && panel.name !== null && foldKey(panel.name) === id) {
+    if ((panel?.kind === "view" || panel?.kind === "edit") && panel.name !== null && foldKey(panel.name) === id) {
       selected = id;
       confirming = null;
       draw();
@@ -902,7 +899,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     if (!leave()) return;
     selected = id;
     confirming = null;
-    openEditor(name);
+    openRead(name);
   }
 
   function selectOnly(id: string | null): void {
@@ -982,24 +979,278 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     return h("div", { class: cls }, h("label", { htmlFor: el.id }, label), el);
   };
 
-  // -------------------------------------------------------------------------
-  // Detail / Scope-bar + Field-rows Editor
+  function shareStripEl(entryName: string): HTMLElement {
+    const activeList = activeSharesFor(entryName);
+    const nowS = Date.now() / 1000;
+    const shareItems = activeList.flatMap((s) => {
+      const t = shareTag(s, nowS);
+      if (!t) return [];
+      const isOpen = s.state === "open";
+      const isAns = s.state === "answered";
+      return [
+        h(
+          "span",
+          { class: isOpen || isAns ? "on" : undefined },
+          t,
+          isOpen ? h("button", { class: "tlink", type: "button", onclick: () => void revoke(s) }, "revoke") : null,
+          isAns ? h("button", { class: "tlink", type: "button", onclick: () => openReview(s) }, "review →") : null,
+        ),
+      ];
+    });
+    const strip = h("div", { class: "c-share" }, ...shareItems);
+    strip.hidden = shareItems.length === 0;
+    return strip;
+  }
 
-  function openEditor(name: string | null): void {
+  function revealTicker(revealed: Map<string, { deadline: number; timer: number }>, id: string, redrawTarget: () => void): void {
+    const existing = revealed.get(id);
+    if (existing) {
+      window.clearInterval(existing.timer);
+      revealed.delete(id);
+      redrawTarget();
+      return;
+    }
+    const next = { deadline: Date.now() + REVEAL_S * 1000, timer: 0 };
+    next.timer = window.setInterval(() => {
+      if (!active() || secondsLeft(next.deadline) <= 0) {
+        window.clearInterval(next.timer);
+        revealed.delete(id);
+        if (active()) redrawTarget();
+      }
+    }, 1000);
+    revealed.set(id, next);
+    redrawTarget();
+  }
+
+  function copyFieldVal(entryLabel: string, f: string, value: string): void {
+    void copy(value, (done) => {
+      if (!active()) return;
+      say(done ? "Clipboard cleared." : "This browser kept the value on the clipboard; Hort clears it on your next click or key press here.", done ? "ok" : "error");
+    }).then(
+      () => {
+        const deadline = Date.now() + CLIPBOARD_S * 1000;
+        const tick = () => show(`Copied ${entryLabel} · ${f} — clipboard clears in ${secondsLeft(deadline)}s`, "ok");
+        say("");
+        tick();
+        countdown = window.setInterval(() => {
+          if (secondsLeft(deadline) > 0 && active()) tick();
+          else window.clearInterval(countdown);
+        }, 1000);
+      },
+      (err) => say(messageOf(err), "error"),
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Detail / Read Mode
+
+  function openRead(name: string, initialScope?: string): void {
+    if (!leave()) return;
+    confirming = null;
+    selected = foldKey(name);
+    const rv = buildReadView(name, initialScope);
+    setDetail({ kind: "view", name, sync: rv.sync, cleanup: rv.cleanup }, rv.el);
+    draw();
+  }
+
+  function buildReadView(entryName: string, initialScope?: string): { el: HTMLElement; sync: () => void; cleanup: () => void } {
+    let saved = new Map<string, SavedCell>();
+    let activeKey = initialScope ?? "*:*";
+    let initialPicked = Boolean(initialScope);
+    const revealed = new Map<string, { deadline: number; timer: number }>();
+    const clearReveals = () => {
+      for (const rec of revealed.values()) window.clearInterval(rec.timer);
+      revealed.clear();
+    };
+
+    const backBtn = h("button", { class: "tbtn detail-back", type: "button", onclick: closeDetail }, "← Secrets");
+    const titleEl = h("h2", {}, entryName);
+    const descEl = h("p", { class: "detail-desc" });
+    const titleGroup = h("div", { class: "detail-title-group" }, titleEl, descEl);
+    const headActions = h("div", { class: "row-actions" });
+    const head = h("div", { class: "detail-head" }, backBtn, titleGroup, headActions);
+    const sharesHost = h("div", {});
+    const scopeRail = h("div", { class: "scope-rail", role: "tablist", "aria-label": "Scopes" });
+    const kvList = h("div", { class: "kv-list" });
+    const emptyNote = h("p", { class: "muted" });
+
+    const allSaved = (): Current => current(entryOf(v.entries, entryName).revisions);
+
+    function allFieldNames(): string[] {
+      const names: string[] = [];
+      for (const x of saved.values()) names.push(x.field);
+      return uniqueFold(names).sort(fieldOrder);
+    }
+
+    function allScopes(): string[] {
+      const keys: string[] = [];
+      for (const x of saved.values()) if (x.key !== "*:*") keys.push(x.key);
+      return ["*:*", ...uniqueFold(keys).sort(order)];
+    }
+
+    function scopeCount(k: string): number {
+      const seen = new Set<string>();
+      for (const x of saved.values()) if (foldKey(x.key) === foldKey(k)) seen.add(foldKey(x.field));
+      return seen.size;
+    }
+
+    function drawHead(): void {
+      const activeList = activeSharesFor(entryName);
+      const answered = activeList.find((s) => s.kind === "request" && s.state === "answered");
+      const reviewBtn = answered ? h("button", { class: "tbtn tbtn-primary", type: "button", onclick: () => openReview(answered) }, "Review answer") : null;
+      const editBtn = h("button", { class: "tbtn", type: "button", title: "Edit (e)", onclick: () => openEditor(entryName, activeKey) }, "Edit");
+      const shareBtn = h("button", { class: "tbtn", type: "button", title: "Share or request (s)", onclick: () => openShare(entryName, activeKey) }, "↗ Share");
+      const delBtn = h("button", { class: "tbtn danger", type: "button" }, "Delete");
+      delBtn.addEventListener("click", async () => {
+        if (!delBtn.classList.contains("armed")) {
+          delBtn.classList.add("armed");
+          delBtn.textContent = "Confirm delete";
+          return;
+        }
+        delBtn.disabled = true;
+        await removeEntry(entryName);
+      });
+      headActions.replaceChildren(...[reviewBtn, editBtn, shareBtn, delBtn].filter((x): x is HTMLButtonElement => x !== null));
+      sharesHost.replaceChildren(shareStripEl(entryName));
+    }
+
+    function drawScopeRail(): void {
+      const scopes = allScopes();
+      if (!scopes.some((k) => foldKey(k) === foldKey(activeKey))) activeKey = "*:*";
+      const tabs = scopes.map((k) => {
+        const isBase = k === "*:*";
+        const isSel = foldKey(k) === foldKey(activeKey);
+        const cnt = isBase ? 0 : scopeCount(k);
+        const label = isBase ? "* base" : `${scopeLabel(k)}${cnt ? ` (${cnt})` : ""}`;
+        return h(
+          "button",
+          {
+            class: "scope-tab",
+            type: "button",
+            role: "tab",
+            "aria-selected": String(isSel),
+            onclick: () => {
+              if (foldKey(activeKey) === foldKey(k)) return;
+              clearReveals();
+              activeKey = k;
+              drawScopeRail();
+              drawFields();
+            },
+          },
+          label,
+        );
+      });
+      scopeRail.replaceChildren(...tabs);
+    }
+
+    function drawFields(): void {
+      const fields = allFieldNames();
+      const isBase = activeKey === "*:*";
+      const emptyDraft = new Map<string, { field: string; key: string; value: string }>();
+      const emptyDeleted = new Set<string>();
+
+      if (!fields.length) {
+        kvList.replaceChildren();
+        emptyNote.hidden = false;
+        emptyNote.textContent = "No fields stored yet. Click Edit to add fields.";
+        return;
+      }
+      emptyNote.hidden = true;
+
+      const items = fields.map((f) => {
+        const id = cellId(f, activeKey);
+        const exp = saved.get(id);
+        const res = !isBase && !exp ? resolveScopeField(saved, emptyDraft, emptyDeleted, f, activeKey) : null;
+        const inherited = res && res.source === "inherited" && res.value !== null && res.from ? { from: res.from, value: res.value } : null;
+        const value = exp ? exp.value : inherited ? inherited.value : null;
+        const isRevealed = revealed.has(id);
+
+        let origin: HTMLElement | null = null;
+        if (!isBase) {
+          if (exp) origin = h("span", { class: "kv-origin ovr" }, "override");
+          else if (inherited) origin = h("span", { class: "kv-origin" }, `inherited from ${inherited.from}`);
+          else origin = h("span", { class: "kv-origin" }, "not set");
+        }
+
+        const keyCol = h("div", { class: "kv-key" }, h("span", { class: "kv-name" }, f), origin);
+        const valCol = h("div", { class: "kv-val" });
+        if (value === null) {
+          valCol.append(h("span", { class: "muted" }, "—"));
+        } else if (isRevealed) {
+          valCol.append(h("span", { class: "c-val" }, value === "" ? "(empty)" : value));
+        } else {
+          valCol.append(h("span", { class: "kv-dots", "aria-label": "Hidden value" }, "••••••••••••••••"));
+        }
+
+        const showBtn =
+          value !== null
+            ? h("button", { class: "tbtn", type: "button", onclick: () => revealTicker(revealed, id, drawFields) }, isRevealed ? "Hide" : "Show")
+            : null;
+        const copyBtn =
+          value !== null
+            ? h("button", { class: "tbtn", type: "button", onclick: () => copyFieldVal(entryName, f, value) }, "Copy")
+            : null;
+        const overrideBtn =
+          !isBase && !exp
+            ? h("button", { class: "tbtn", type: "button", onclick: () => openEditor(entryName, activeKey, f) }, "Override")
+            : null;
+
+        return h(
+          "div",
+          { class: "kv-row" },
+          keyCol,
+          valCol,
+          h("div", { class: "kv-act" }, showBtn, copyBtn, overrideBtn),
+        );
+      });
+      kvList.replaceChildren(...items);
+    }
+
+    function sync(): void {
+      const cur = allSaved();
+      if (!cur.visible) return;
+      saved = savedCellsFromCurrent(cur);
+      descEl.textContent = cur.description;
+      descEl.hidden = !cur.description.trim();
+
+      if (!initialPicked) {
+        initialPicked = true;
+        const scopes = allScopes();
+        const hasBase = [...saved.values()].some((x) => x.key === "*:*");
+        if (!hasBase && scopes.length > 1) activeKey = scopes[1];
+      }
+      drawHead();
+      drawScopeRail();
+      drawFields();
+    }
+
+    const el = h("div", { class: "read-view" }, head, sharesHost, scopeRail, kvList, emptyNote);
+    sync();
+    return { el, sync, cleanup: clearReveals };
+  }
+
+  // -------------------------------------------------------------------------
+  // Detail / Edit Mode
+
+  function openEditor(name: string | null, initialScope?: string, overrideField?: string): void {
     if (panel?.kind === "edit" && (name === null ? panel.name === null : panel.name !== null && foldKey(panel.name) === foldKey(name))) {
-      detailPane.querySelector<HTMLElement>(name ? ".fr-val input, .fr-val textarea" : "input")?.focus();
+      detailPane.querySelector<HTMLElement>(name ? ".kv-input input, .kv-input textarea" : "input")?.focus();
       return;
     }
     if (!leave()) return;
     confirming = null;
     if (name !== null) selected = foldKey(name);
-    const ed = buildEditor(name);
+    const ed = buildEditor(name, initialScope, overrideField);
     setDetail({ kind: "edit", name, sync: ed.sync, dirty: ed.dirty, cleanup: ed.cleanup }, ed.el);
     draw();
-    if (name === null) detailPane.querySelector<HTMLElement>("input")?.focus();
+    if (overrideField) {
+      detailPane.querySelector<HTMLElement>(`[data-override-field="${overrideField}"]`)?.focus();
+    } else if (name === null) {
+      detailPane.querySelector<HTMLElement>("input")?.focus();
+    }
   }
 
-  function buildEditor(entryName: string | null): { el: HTMLElement; sync: () => void; dirty: () => boolean; cleanup: () => void } {
+  function buildEditor(entryName: string | null, initialScope?: string, overrideField?: string): { el: HTMLElement; sync: () => void; dirty: () => boolean; cleanup: () => void } {
     let saved = new Map<string, SavedCell>();
     let savedDesc = "";
     const draft = new Map<string, { field: string; key: string; value: string }>();
@@ -1007,9 +1258,13 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     const editingOverrides = new Set<string>();
     let addedScopes: string[] = [];
     let addedFields: string[] = entryName === null ? ["default"] : [];
-    let activeKey = "*:*";
+    let activeKey = initialScope ?? "*:*";
     let addingScope = false;
-    let initialScopePicked = false;
+    let initialScopePicked = Boolean(initialScope);
+
+    if (overrideField && activeKey !== "*:*") {
+      editingOverrides.add(cellId(overrideField, activeKey));
+    }
 
     const revealedFields = new Map<string, { deadline: number; timer: number }>();
     const clearReveals = () => {
@@ -1025,15 +1280,20 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
       statusMsg.classList.toggle("err", err);
     };
 
-    const backBtn = h("button", { class: "tbtn detail-back", type: "button", onclick: closeDetail }, "← Secrets");
+    const cancelEdit = () => {
+      if (entryName !== null) openRead(entryName, activeKey);
+      else closeDetail();
+    };
+
+    const backBtn = h("button", { class: "tbtn detail-back", type: "button", onclick: cancelEdit }, "← Back");
     const headActions = h("div", { class: "row-actions" });
-    const headTitle = h("h3", {}, entryName ?? "> new secret");
+    const headTitle = h("div", { class: "detail-title-group" }, h("span", { class: "detail-eyebrow" }, entryName ? "Editing" : "New secret"), h("h2", {}, entryName ?? "Create secret"));
     const head = h("div", { class: "detail-head" }, backBtn, headTitle, headActions);
 
-    const sharesStrip = h("div", { class: "c-share" });
-    const scopeBar = h("div", { class: "scope-bar", role: "tablist", "aria-label": "Scopes" });
+    const sharesHost = h("div", {});
+    const scopeBar = h("div", { class: "scope-rail", role: "tablist", "aria-label": "Scopes" });
     const scopeAddBar = h("div", { class: "scope-add-bar" });
-    const fieldRows = h("div", { class: "field-rows" });
+    const fieldRows = h("div", { class: "kv-edit-list" });
     const savebar = h("div", { class: "savebar" });
 
     const allSaved = (): Current => current(entryName ? entryOf(v.entries, entryName).revisions : []);
@@ -1061,7 +1321,6 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
       return seen.size;
     }
 
-    // Active explicit cell value for (f, k) in current draft+saved state, or null if none.
     function explicitCell(f: string, k: string): { value: string; isDraft: boolean; isLegacy: boolean; savedCell?: SavedCell } | null {
       const id = cellId(f, k);
       if (deleted.has(id)) return null;
@@ -1072,7 +1331,6 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
       return null;
     }
 
-    // Inherited value + source for a non-base scope.
     function inheritedFor(f: string, k: string): { from: string; value: string } | null {
       const res = resolveScopeField(saved, draft, deleted, f, k);
       return res.source === "inherited" && res.value !== null && res.from ? { from: res.from, value: res.value } : null;
@@ -1084,44 +1342,14 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
 
     function drawHead(): void {
       if (!entryName) {
-        const closeBtn = h("button", { class: "tbtn", type: "button", onclick: closeDetail }, h("kbd", {}, "esc"), "cancel");
-        headActions.replaceChildren(closeBtn);
+        headActions.replaceChildren(h("button", { class: "tbtn", type: "button", onclick: closeDetail }, "Cancel"));
+        sharesHost.replaceChildren();
         return;
       }
-      const activeList = activeSharesFor(entryName);
-      const answered = activeList.find((s) => s.kind === "request" && s.state === "answered");
-      const shareBtn = h("button", { class: "tbtn", type: "button", onclick: () => openShare(entryName, activeKey) }, "↗ Share / Request");
-      const reviewBtn = answered ? h("button", { class: "tbtn tbtn-primary", type: "button", onclick: () => openReview(answered) }, "Review answer") : null;
-      const delBtn = h("button", { class: "tbtn danger", type: "button" }, "Delete");
-      delBtn.addEventListener("click", async () => {
-        if (!delBtn.classList.contains("armed")) {
-          delBtn.classList.add("armed");
-          delBtn.textContent = "Confirm delete";
-          return;
-        }
-        delBtn.disabled = true;
-        await removeEntry(entryName);
-      });
-      headActions.replaceChildren(...[reviewBtn, shareBtn, delBtn].filter((x): x is HTMLButtonElement => x !== null));
-
-      const nowS = Date.now() / 1000;
-      const shareItems = activeList.flatMap((s) => {
-        const t = shareTag(s, nowS);
-        if (!t) return [];
-        const isOpen = s.state === "open";
-        const isAns = s.state === "answered";
-        return [
-          h(
-            "span",
-            { class: isOpen || isAns ? "on" : undefined },
-            t,
-            isOpen ? h("button", { class: "tlink", type: "button", onclick: () => void revoke(s) }, "revoke") : null,
-            isAns ? h("button", { class: "tlink", type: "button", onclick: () => openReview(s) }, "review →") : null,
-          ),
-        ];
-      });
-      sharesStrip.replaceChildren(...shareItems);
-      sharesStrip.hidden = shareItems.length === 0;
+      const doneBtn = h("button", { class: "tbtn", type: "button", onclick: cancelEdit }, "Done editing");
+      const shareBtn = h("button", { class: "tbtn", type: "button", onclick: () => openShare(entryName, activeKey) }, "↗ Share");
+      headActions.replaceChildren(shareBtn, doneBtn);
+      sharesHost.replaceChildren(shareStripEl(entryName));
     }
 
     function drawSavebar(): void {
@@ -1133,7 +1361,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
       }
       savebar.hidden = false;
       const discardBtn = h("button", { class: "tbtn", type: "button" }, entryName === null ? "Cancel" : "Discard");
-      const saveBtn = h("button", { class: "tbtn tbtn-primary", type: "button" }, h("kbd", {}, "⌘⏎"), entryName === null ? "Save secret" : "Save changes");
+      const saveBtn = h("button", { class: "tbtn tbtn-primary", type: "button" }, entryName === null ? "Create secret" : "Save changes");
       discardBtn.addEventListener("click", () => {
         if (entryName === null) return closeDetail();
         draft.clear();
@@ -1175,15 +1403,9 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
         addedScopes = [];
         addedFields = [];
         clearReveals();
-        if (entryName === null) {
-          selected = foldKey(result.name);
-          openEditor(result.name);
-          say(`Saved ${result.name}.`, "ok");
-          return;
-        }
-        sync();
-        draw();
-        note(`Saved ${result.name}.`);
+        selected = foldKey(result.name);
+        openRead(result.name, activeKey);
+        say(`Saved ${result.name}.`, "ok");
       } catch (err) {
         note(messageOf(err), true);
       } finally {
@@ -1229,18 +1451,18 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
             drawScopeBar();
           },
         },
-        "+ scope",
+        "+ Scope",
       );
       const removeScopeBtn =
         activeKey !== "*:*"
           ? h(
               "button",
               {
-                class: "tbtn danger",
+                class: "tbtn danger scope-remove-btn",
                 type: "button",
                 onclick: () => removeScope(activeKey),
               },
-              "remove scope",
+              "Remove scope",
             )
           : null;
       scopeBar.replaceChildren(...[...tabs, addScopeBtn, removeScopeBtn].filter((x): x is HTMLButtonElement => x !== null));
@@ -1321,7 +1543,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
         drawFields();
       };
 
-      const addBtn = h("button", { class: "tbtn tbtn-primary", type: "button", onclick: submitScope }, "+ Add");
+      const addBtn = h("button", { class: "tbtn tbtn-primary", type: "button", onclick: submitScope }, "Add scope");
       const cancelBtn = h(
         "button",
         {
@@ -1359,48 +1581,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
       envIn.focus();
     }
 
-    function toggleFieldReveal(id: string, redrawTarget: () => void): void {
-      const existing = revealedFields.get(id);
-      if (existing) {
-        window.clearInterval(existing.timer);
-        revealedFields.delete(id);
-        redrawTarget();
-        return;
-      }
-      const next = { deadline: Date.now() + REVEAL_S * 1000, timer: 0 };
-      next.timer = window.setInterval(() => {
-        if (!active() || secondsLeft(next.deadline) <= 0) {
-          window.clearInterval(next.timer);
-          revealedFields.delete(id);
-          if (active()) redrawTarget();
-        }
-      }, 1000);
-      revealedFields.set(id, next);
-      redrawTarget();
-    }
-
-    function copyFieldValue(f: string, value: string): void {
-      void copy(value, (done) => {
-        if (!active()) return;
-        say(done ? "Clipboard cleared." : "This browser kept the value on the clipboard; Hort clears it on your next click or key press here.", done ? "ok" : "error");
-      }).then(
-        () => {
-          const deadline = Date.now() + CLIPBOARD_S * 1000;
-          const label = entryName ?? (nameInput?.value.trim() || "secret");
-          const tick = () => show(`copied ${label} · ${f} · clipboard clears in ${secondsLeft(deadline)} s`, "ok");
-          say("");
-          tick();
-          countdown = window.setInterval(() => {
-            if (secondsLeft(deadline) > 0 && active()) tick();
-            else window.clearInterval(countdown);
-          }, 1000);
-        },
-        (err) => say(messageOf(err), "error"),
-      );
-    }
-
-    // Inline + [field name] [value] [+ add] (kept across field redraws so typing isn't lost)
-    const addName = text("", "field name");
+    const addName = text("", "field_name");
     addName.setAttribute("aria-label", "New field name");
     const addVal = h("input", { type: "password", placeholder: "value", autocomplete: "off", "aria-label": "New field value", ...notALogin });
     addVal.spellcheck = false;
@@ -1432,7 +1613,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
       drawFields();
       drawSavebar();
     };
-    const addFieldBtn = h("button", { class: "tbtn", type: "button", onclick: commitAddField }, "+ add");
+    const addFieldBtn = h("button", { class: "tbtn", type: "button", onclick: commitAddField }, "+ Add field");
     for (const inp of [addName, addVal]) {
       inp.addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
@@ -1441,7 +1622,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
         }
       });
     }
-    const addRow = h("div", { class: "field-add-row" }, h("span", { class: "muted" }, "+"), addName, addVal, addFieldBtn, addErr);
+    const addRow = h("div", { class: "kv-add-row" }, addName, addVal, h("div", { class: "kv-act" }, addFieldBtn), addErr);
 
     function drawFields(): void {
       const fields = allFieldNames();
@@ -1454,21 +1635,22 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
         const inherited = !isBase && !exp ? inheritedFor(f, activeKey) : null;
         const isRevealed = revealedFields.has(id);
 
-        const badge = isBase
-          ? exp
-            ? h("span", { class: "fr-badge base" }, "base")
-            : addedFields.some((a) => foldKey(a) === foldKey(f))
-              ? h("span", { class: "fr-badge base" }, "base")
-              : h("span", { class: "fr-badge inherited" }, "not in base")
-          : exp || isEditingOverride
-            ? h("span", { class: "fr-badge ovr" }, "ovr")
-            : inherited
-              ? h("span", { class: "fr-badge inherited" }, `↳ inherited from ${inherited.from}`)
-              : h("span", { class: "fr-badge inherited" }, "not set");
+        let origin: HTMLElement | null = null;
+        if (isBase) {
+          if (!exp && !addedFields.some((a) => foldKey(a) === foldKey(f))) {
+            origin = h("span", { class: "kv-origin" }, "scope-only");
+          }
+        } else if (exp || isEditingOverride) {
+          origin = h("span", { class: "kv-origin ovr" }, "override");
+        } else if (inherited) {
+          origin = h("span", { class: "kv-origin" }, `inherited from ${inherited.from}`);
+        } else {
+          origin = h("span", { class: "kv-origin" }, "not set");
+        }
 
         const editable = isBase || exp !== null || isEditingOverride;
         const currentValue = exp ? exp.value : isEditingOverride ? "" : inherited ? inherited.value : "";
-        const valWrap = h("div", { class: "fr-val" });
+        const valWrap = h("div", { class: "kv-input" });
 
         if (editable) {
           const multiline = currentValue.includes("\n");
@@ -1480,6 +1662,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
                 placeholder: isBase ? "enter value" : "enter override value",
                 autocomplete: "off",
                 "aria-label": `${f} value`,
+                "data-override-field": f,
                 ...notALogin,
               })
             : h("input", {
@@ -1488,6 +1671,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
                 placeholder: isBase ? "enter value" : "enter override value",
                 autocomplete: "off",
                 "aria-label": `${f} value`,
+                "data-override-field": f,
                 ...notALogin,
               });
           ctrl.spellcheck = false;
@@ -1507,7 +1691,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
           valWrap.append(ctrl);
         } else {
           const disp = inherited
-            ? h("span", { class: isRevealed ? "c-val" : "muted" }, isRevealed ? (inherited.value === "" ? "(empty)" : inherited.value) : "••••••••")
+            ? h("span", { class: isRevealed ? "c-val" : "kv-dots" }, isRevealed ? (inherited.value === "" ? "(empty)" : inherited.value) : "••••••••••••••••")
             : h("span", { class: "muted" }, "—");
           valWrap.append(disp);
         }
@@ -1515,11 +1699,11 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
         const canShow = editable || inherited !== null;
         const copyVal = editable ? currentValue : (inherited?.value ?? null);
         const showBtn = canShow
-          ? h("button", { class: "tbtn", type: "button", onclick: () => toggleFieldReveal(id, drawFields) }, isRevealed ? "hide" : "show")
+          ? h("button", { class: "tbtn", type: "button", onclick: () => revealTicker(revealedFields, id, drawFields) }, isRevealed ? "Hide" : "Show")
           : null;
         const copyBtn =
           copyVal !== null && (exp !== null || inherited !== null)
-            ? h("button", { class: "tbtn", type: "button", onclick: () => copyFieldValue(f, copyVal) }, "copy")
+            ? h("button", { class: "tbtn", type: "button", onclick: () => copyFieldVal(entryName ?? (nameInput?.value.trim() || "secret"), f, copyVal) }, "Copy")
             : null;
 
         let scopeAction: HTMLButtonElement | null = null;
@@ -1538,7 +1722,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
                   drawSavebar();
                 },
               },
-              "remove field",
+              "Remove",
             );
           }
         } else if (exp !== null || isEditingOverride) {
@@ -1556,7 +1740,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
                 drawSavebar();
               },
             },
-            "reset",
+            "Reset",
           );
         } else {
           scopeAction = h(
@@ -1567,20 +1751,19 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
               onclick: () => {
                 editingOverrides.add(id);
                 drawFields();
-                fieldRows.querySelectorAll<HTMLElement>(".field-row")[fields.indexOf(f)]?.querySelector<HTMLElement>("input, textarea")?.focus();
+                fieldRows.querySelector<HTMLElement>(`[data-override-field="${f}"]`)?.focus();
               },
             },
-            "override",
+            "Override",
           );
         }
 
         return h(
           "div",
-          { class: "field-row" },
-          h("span", { class: "fr-name" }, f),
-          badge,
+          { class: "kv-edit-row" },
+          h("div", { class: "kv-key" }, h("span", { class: "kv-name" }, f), origin),
           valWrap,
-          h("div", { class: "fr-act" }, showBtn, copyBtn, scopeAction),
+          h("div", { class: "kv-act" }, showBtn, copyBtn, scopeAction),
         );
       });
 
@@ -1612,11 +1795,15 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
 
     const el = h(
       "div",
-      {},
+      { class: "edit-view" },
       head,
-      sharesStrip,
-      nameInput ? labelled("Name", nameInput, "f") : null,
-      labelled("Description", descInput, "f"),
+      sharesHost,
+      h(
+        "div",
+        { class: "detail-meta-fields" },
+        nameInput ? labelled("Name", nameInput, "f") : null,
+        labelled("Description", descInput, "f"),
+      ),
       scopeBar,
       scopeAddBar,
       fieldRows,
@@ -1688,7 +1875,6 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     const scopeKeys = uniqueFold(["*:*", ...[...cur.values.values()].map((x) => x.key)]).sort(scopeOrder);
     let selectedScope = scopeKeys.find((k) => foldKey(k) === foldKey(lookupKey(src.env, src.context))) ?? "*:*";
 
-    // Distinct normalized field names (never "").
     const baseFieldNames = uniqueFold([...cur.values.values()].map((x) => x.field || "default")).sort(fieldOrder);
     const extraRequested: string[] = baseFieldNames.length ? [] : ["default"];
 
@@ -1705,14 +1891,15 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     });
     let mode: ShareKind = initialCanShare ? "share" : "request";
 
-    const backBtn = h("button", { class: "tbtn detail-back", type: "button", onclick: closeDetail }, "← Secrets");
-    const title = h("h3", {});
-    const cancelBtn = h("button", { class: "tbtn", type: "button", onclick: () => (src.name ? openEditor(src.name) : closeDetail()) }, h("kbd", {}, "esc"), "cancel");
-    const head = h("div", { class: "detail-head" }, backBtn, title, cancelBtn);
+    const backToPrev = () => (src.name ? openRead(src.name) : closeDetail());
+    const backBtn = h("button", { class: "tbtn detail-back", type: "button", onclick: backToPrev }, "← Back");
+    const title = h("h2", {});
+    const cancelBtn = h("button", { class: "tbtn", type: "button", onclick: backToPrev }, "Cancel");
+    const head = h("div", { class: "detail-head" }, backBtn, h("div", { class: "detail-title-group" }, title), h("div", { class: "row-actions" }, cancelBtn));
 
-    const shareTab = h("button", { class: "mode-tab", type: "button", role: "tab" }, "Send a copy");
-    const reqTab = h("button", { class: "mode-tab", type: "button", role: "tab" }, "Request values");
-    const modeTabs = h("div", { class: "mode-tabs", role: "tablist" }, shareTab, reqTab);
+    const shareTab = h("button", { class: "scope-tab", type: "button", role: "tab" }, "Send a copy");
+    const reqTab = h("button", { class: "scope-tab", type: "button", role: "tab" }, "Request values");
+    const modeTabs = h("div", { class: "scope-rail", role: "tablist" }, shareTab, reqTab);
     const modeHint = h("p", { class: "e-note" });
 
     const secretNameInput = src.editableName ? text("", "e.g. stripe_api_key") : null;
@@ -1780,7 +1967,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
           "label",
           { class: "share-field-row" },
           box,
-          h("span", { class: "fr-name" }, f),
+          h("span", { class: "kv-name" }, f),
           h("span", { class: "sf-status" }, statusText),
         );
       });
@@ -1814,7 +2001,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
         commitExtraField();
       }
     });
-    addFieldRow.append(addFieldName, h("button", { class: "tbtn", type: "button", onclick: commitExtraField }, "+ add field"), addFieldErr);
+    addFieldRow.append(addFieldName, h("button", { class: "tbtn", type: "button", onclick: commitExtraField }, "+ Add field"), addFieldErr);
 
     function syncMode(): void {
       const { env, context } = currentEnvCtx();
@@ -1824,7 +2011,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
       shareTab.setAttribute("aria-selected", String(mode === "share"));
       reqTab.setAttribute("aria-selected", String(mode === "request"));
       const req = mode === "request";
-      title.textContent = `> ${req ? "request" : "share"} ${src.name || "new secret"}`;
+      title.textContent = req ? `Request ${src.name || "secret"}` : `Share ${src.name}`;
       modeHint.textContent = req
         ? "Ask someone to fill in or update values via a one-time encrypted link; you review their entry before saving."
         : "Send a one-time encrypted copy of the selected fields; the link closes once opened or deleted.";
@@ -1852,7 +2039,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
 
     const form = h(
       "form",
-      { novalidate: true, ...notALogin },
+      { novalidate: true, class: "share-form", ...notALogin },
       modeTabs,
       modeHint,
       secretNameInput ? labelled("Secret name", secretNameInput, "f") : null,
@@ -1900,7 +2087,6 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
         if (!fieldChecks.get(foldKey(f))) continue;
         const val = resolveField(f, env, context);
         if (mode === "share" && val === null) continue;
-        // Never create field: "" in shares/requests; always use non-empty name ("default").
         picked.push({ field: f || "default", value: val ?? "" });
       }
       if (!picked.length) {
@@ -1932,7 +2118,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     });
 
     syncMode();
-    return h("div", {}, head, form);
+    return h("div", { class: "share-view-root" }, head, form);
   }
 
   function createdEl(link: string, recipientName: string, secretName: string): HTMLElement {
@@ -1940,7 +2126,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     copyLink.addEventListener("click", async () => {
       try {
         await copy(link, (done) => active() && say(done ? "Clipboard cleared." : "This browser kept the link on the clipboard; Hort clears it on your next click or key press here.", done ? "ok" : "error"));
-        say(`Link copied. The clipboard clears in ${CLIPBOARD_S} s.`, "ok");
+        say(`Link copied. The clipboard clears in ${CLIPBOARD_S}s.`, "ok");
       } catch (err) {
         say(messageOf(err), "error");
       }
@@ -1951,11 +2137,10 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
         class: "tbtn",
         type: "button",
         onclick: () => {
-          if (current(entryOf(v.entries, secretName).revisions).visible) openEditor(secretName);
+          if (current(entryOf(v.entries, secretName).revisions).visible) openRead(secretName);
           else openPending(secretName);
         },
       },
-      h("kbd", {}, "esc"),
       "Done",
     );
     return h(
@@ -1973,7 +2158,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
         { class: "link-step" },
         h("p", {}, h("strong", {}, `2. Tell ${recipientName} to enter exact name: `), h("code", {}, recipientName)),
       ),
-      h("p", { class: "e-note" }, "🔒 End-to-end encrypted in your browser. The key lives in the link #fragment + recipient name; the server sees ciphertext only, and five wrong names destroy the link."),
+      h("p", { class: "e-note" }, "End-to-end encrypted in your browser. The key lives in the link #fragment + recipient name; the server sees ciphertext only, and five wrong names destroy the link."),
       h("div", { class: "e-foot" }, doneBtn),
     );
   }
@@ -1984,24 +2169,29 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
   function openPending(name: string): void {
     const listShares = activeSharesFor(name);
     const backBtn = h("button", { class: "tbtn detail-back", type: "button", onclick: closeDetail }, "← Secrets");
-    const head = h("div", { class: "detail-head" }, backBtn, h("h3", {}, `> ${name}`), h("button", { class: "tbtn", type: "button", onclick: () => openEditor(name) }, "Add values"));
+    const head = h(
+      "div",
+      { class: "detail-head" },
+      backBtn,
+      h("div", { class: "detail-title-group" }, h("span", { class: "detail-eyebrow" }, "Pending request"), h("h2", {}, name)),
+      h("div", { class: "row-actions" }, h("button", { class: "tbtn", type: "button", onclick: () => openEditor(name) }, "Add values")),
+    );
     const nowS = Date.now() / 1000;
     const items = listShares.map((s) =>
       h(
         "div",
-        { class: "field-row" },
-        h("span", { class: "fr-name" }, s.recipient),
-        h("span", { class: "fr-badge inherited" }, s.env || s.context ? scopeLabel(lookupKey(s.env, s.context)) : "base"),
-        h("span", { class: "fr-val muted" }, shareTag(s, nowS) ?? ""),
+        { class: "kv-row" },
+        h("div", { class: "kv-key" }, h("span", { class: "kv-name" }, s.recipient), h("span", { class: "kv-origin" }, s.env || s.context ? scopeLabel(lookupKey(s.env, s.context)) : "* base")),
+        h("div", { class: "kv-val muted" }, shareTag(s, nowS) ?? ""),
         h(
           "div",
-          { class: "fr-act" },
+          { class: "kv-act" },
           s.state === "answered" ? h("button", { class: "tbtn tbtn-primary", type: "button", onclick: () => openReview(s) }, "Review →") : null,
           s.state === "open" ? h("button", { class: "tbtn danger", type: "button", onclick: () => void revoke(s) }, "Revoke") : null,
         ),
       ),
     );
-    setDetail({ kind: "pending", name }, h("div", {}, head, h("div", { class: "field-rows" }, ...items)));
+    setDetail({ kind: "pending", name }, h("div", {}, head, h("div", { class: "kv-list" }, ...items)));
     draw();
   }
 
@@ -2011,7 +2201,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     selected = foldKey(s.name);
     let hideTimer: number | undefined;
     const backBtn = h("button", { class: "tbtn detail-back", type: "button", onclick: closeDetail }, "← Secrets");
-    const head = h("div", { class: "detail-head" }, backBtn, h("h3", {}, `> review ${s.name} from ${s.recipient}`));
+    const head = h("div", { class: "detail-head" }, backBtn, h("div", { class: "detail-title-group" }, h("span", { class: "detail-eyebrow" }, `Answer from ${s.recipient}`), h("h2", {}, s.name)));
     const bodyBox = h("p", { class: "status", role: "status" }, "Opening the answer …");
     const container = h("div", {}, head, bodyBox);
     setDetail({ kind: "review", name: s.name, cleanup: () => window.clearTimeout(hideTimer) }, container);
@@ -2089,7 +2279,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     const err = h("span", { class: "err", role: "status" });
     const takeBtn = h("button", { class: "tbtn tbtn-primary", type: "button" });
     const declineBtn = h("button", { class: "tbtn danger", type: "button" }, "Decline");
-    const cancelBtn = h("button", { class: "tbtn", type: "button", onclick: closeDetail }, h("kbd", {}, "esc"), "Close");
+    const cancelBtn = h("button", { class: "tbtn", type: "button", onclick: closeDetail }, "Close");
 
     const updateCount = () => {
       const n = lines.filter((l) => l.box.checked).length;
@@ -2111,7 +2301,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
       window.clearTimeout(hideTimer);
       onTimer(undefined);
       await loadShares();
-      if (current(entryOf(v.entries, s.name).revisions).visible) openEditor(s.name);
+      if (current(entryOf(v.entries, s.name).revisions).visible) openRead(s.name);
       else clearDetail();
       draw();
       say(doneMsg, "ok");
@@ -2163,7 +2353,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
 
   async function refresh(): Promise<void> {
     refreshButton.disabled = true;
-    synced.textContent = "refreshing …";
+    synced.textContent = " · refreshing …";
     try {
       if ((await run(() => pull(host, u))) === null) return;
       await loadShares();
@@ -2177,11 +2367,12 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     }
   }
 
-  function close(inFilter: boolean): void {
+  function closePanelBack(inFilter: boolean): void {
     if (confirming) return closeConfirm();
-    if (panel && (panel.kind === "share" || panel.kind === "review" || panel.kind === "pending")) {
-      if (panel.name && current(entryOf(v.entries, panel.name).revisions).visible) {
-        openEditor(panel.name);
+    if (panel && (panel.kind === "edit" || panel.kind === "share" || panel.kind === "review" || panel.kind === "pending")) {
+      const targetName = panel.name;
+      if (targetName && current(entryOf(v.entries, targetName).revisions).visible) {
+        openRead(targetName);
         return;
       }
       return closeDetail();
@@ -2202,7 +2393,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     const focus: Focus =
       t === filter
         ? "filter"
-        : t.closest(".detail-pane") || t.matches("input, textarea, select")
+        : t.closest(".detail-pane.editor") || t.matches("input, textarea, select")
           ? "editor"
           : t.closest("button")
             ? "button"
@@ -2216,7 +2407,7 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
 
     switch (cmd) {
       case "close":
-        return close(focus === "filter");
+        return closePanelBack(focus === "filter");
       case "first": {
         const firstId = listIds[0];
         if (!firstId) return;
@@ -2259,9 +2450,14 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
         return closeConfirm();
     }
     if (!selRow) return;
-    if (cmd === "edit" || cmd === "show") {
+    if (cmd === "show") {
+      openRead(selRow.name);
+      detailPane.querySelector<HTMLElement>(".kv-act button, .detail-head button")?.focus();
+      return;
+    }
+    if (cmd === "edit") {
       openEditor(selRow.name);
-      detailPane.querySelector<HTMLElement>(".fr-val input, .fr-val textarea, .fr-act button")?.focus();
+      detailPane.querySelector<HTMLElement>(".kv-input input, .kv-input textarea, .kv-act button")?.focus();
       return;
     }
     if (cmd === "delete") return askDelete(selRow.id);
