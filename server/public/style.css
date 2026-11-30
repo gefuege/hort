@@ -153,7 +153,7 @@ code{font-family:var(--f-mono);font-size:.92em}
 .tlink:hover,.tlink[aria-expanded="true"]{color:var(--ink);text-decoration:underline solid var(--accent)}
 .lock-wrap{position:relative;display:inline-flex}
 .menu{position:absolute;top:calc(100% + 8px);left:0;z-index:5;display:flex;flex-direction:column;min-width:22ch;background:var(--win);border:1px solid var(--line-strong);box-shadow:4px 4px 0 var(--win-shadow);padding:4px 0}
-.menu[hidden]{display:none}
+[hidden]{display:none!important}
 .menu button{font:500 12px var(--f-mono);text-align:left;color:var(--ink);background:none;border:0;padding:7px 12px 7px 26px;cursor:pointer;position:relative;white-space:nowrap}
 .menu button:hover,.menu button:focus-visible{background:var(--surface);outline:0}
 .menu button[aria-checked="true"]::before{content:"›";position:absolute;left:12px;color:var(--accent-ink)}
@@ -381,7 +381,7 @@ main.console{padding:40px clamp(16px,4vw,48px) 64px}
 .scope-add-btn:hover{color:var(--ink);border-color:var(--ink);border-style:solid}
 .scope-add-bar{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 10px;padding:10px 12px;background:var(--surface);border:1px solid var(--line-strong)}
 .scope-add-bar label{display:block;font:500 11px var(--f-mono);text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 3px}
-.scope-add-bar input,.detail-pane.editor .scope-add-bar input{font:13px/1.4 var(--f-mono);padding:5px 8px;color:var(--ink);background:var(--win);border:1px solid var(--line-strong);border-radius:var(--r);width:16ch;max-width:100%}
+.scope-add-bar input,.detail-pane.editor .scope-add-bar input{font:13px/1.4 var(--f-mono);padding:5px 8px;color:var(--ink);background:var(--win);border:1px solid var(--line-strong);border-radius:var(--r);width:21ch;max-width:100%}
 .field-rows{display:flex;flex-direction:column;border-top:1px solid var(--line-strong)}
 .field-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 6px;border-bottom:1px solid var(--line)}
 .field-row:hover{background:color-mix(in srgb,var(--surface) 55%,transparent)}
@@ -517,14 +517,18 @@ input.fr-val,textarea.fr-val,.fr-val input,.fr-val textarea{width:100%}
   .prompt .ps1 .cmd,.tbtn .lbl,.prompt .tbtn kbd{display:none}
   .prompt.static .ps1 .cmd{display:inline}
   .tbtn .ico{display:inline}
+  .secret-row{flex-wrap:wrap;align-items:baseline;gap:3px 8px;padding:8px 10px}
+  .sr-name{flex:0 0 auto;max-width:100%}
+  .sr-fields{flex:1 1 12ch;max-width:100%}
+  .sr-scopes,.sr-note{flex:0 1 auto;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
   .secret-row:hover .sr-act,.secret-row:focus-within .sr-act{display:none}
-  .secret-row.sel .sr-act{display:flex}
+  .secret-row.sel .sr-act{display:flex;position:static;transform:none;flex-basis:100%;padding:4px 0 0;background:transparent}
   .field-row{gap:6px 8px;padding:10px 4px}
   .fr-name{flex:1 1 auto;max-width:none}
   .fr-val{flex:1 1 100%;order:2}
   .fr-act{order:3;margin-left:0}
   .field-add-row input:first-of-type,.field-add-row input:nth-of-type(2){flex:1 1 100%}
-  .scope-add-bar input{width:100%}
+  .scope-add-bar input,.detail-pane.editor .scope-add-bar input{width:100%}
   .fgrid{grid-template-columns:1fr}
   .facts{grid-template-columns:1fr;gap:0}
   .facts dd{margin-bottom:8px}
