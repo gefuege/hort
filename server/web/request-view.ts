@@ -150,7 +150,14 @@ async function load(body: HTMLElement, host: Host, id: string, retry: () => Prom
     throw new Error("This request cannot be read with your vault key.");
   }
 
-  const block = h("section", { class: "block" }, h("h3", {}, "> your agent asks for a secret"), h("p", { class: "ink" }, "The agent never sees what you enter here."));
+  const scopeNodes = (): Child[] => {
+    if (meta.env === "" && meta.context === "") return [h("span", { class: "muted" }, "any env · any context")];
+    if (meta.env !== "" && meta.context === "") return [h("code", {}, meta.env), h("span", { class: "muted" }, " · any context")];
+    if (meta.env === "" && meta.context !== "") return [h("span", { class: "muted" }, "any env · "), h("code", {}, meta.context)];
+    return [h("code", {}, meta.env), " · ", h("code", {}, meta.context)];
+  };
+
+  const block = h("section", { class: "block lead" }, h("h3", {}, "> your coding agent needs a secret"));
   body.append(block);
   block.append(
     h(
@@ -158,14 +165,10 @@ async function load(body: HTMLElement, host: Host, id: string, retry: () => Prom
       { class: "facts" },
       h("dt", {}, "Secret"),
       h("dd", {}, h("code", {}, meta.name)),
-      h("dt", {}, "Agent says it is for"),
-      h("dd", {}, meta.description),
-      h("dt", {}, meta.fields.length > 1 ? "Fields" : "Field"),
-      h("dd", {}, ...meta.fields.flatMap((f, i) => [i > 0 && " ", f === "" ? h("span", { class: "muted" }, "default") : h("code", {}, f)])),
-      h("dt", {}, "Environment"),
-      h("dd", {}, meta.env === "" ? h("span", { class: "muted" }, "any") : h("code", {}, meta.env)),
-      h("dt", {}, "Context"),
-      h("dd", {}, meta.context === "" ? h("span", { class: "muted" }, "any") : h("code", {}, meta.context)),
+      h("dt", {}, "Scope"),
+      h("dd", {}, ...scopeNodes()),
+      h("dt", {}, "Reason (from agent)"),
+      h("dd", {}, meta.description === "" ? h("span", { class: "muted" }, "None provided") : meta.description),
     ),
   );
 
@@ -181,19 +184,40 @@ async function load(body: HTMLElement, host: Host, id: string, retry: () => Prom
 
   const key = lookupKey(meta.env, meta.context);
   for (const field of meta.fields) {
-    const invalid = validateWrite(meta.name, { id: newId(), recordedAt: 0n, op: "set", field, key, value: "" });
+    const invalid = validateWrite(meta.name, { id: newId(), recordedAt: 0n, op: "set", field: field || "default", key, value: "" });
     if (invalid) throw new Error(`The agent's request cannot be stored: ${invalid}`);
   }
 
   const stored = new Map<string, Revision[]>();
   let cursor = await pull(host, keys, meta.name, 0, stored);
   const now = current(entryOf(stored, meta.name).revisions);
-  const exists = (field: string) => [...now.values.values()].some((v) => foldKey(v.field) === foldKey(field) && foldKey(v.key) === foldKey(key));
+  const exists = (field: string) => {
+    const target = foldKey(field || "default");
+    return [...now.values.values()].some((v) => foldKey(v.field) === target && foldKey(v.key) === foldKey(key));
+  };
+
+  const guide = h(
+    "div",
+    { class: "guide-box" },
+    h("p", {}, h("strong", {}, "What happens: "), "values go encrypted straight into your Hort vault. Your agent only learns that the secret exists — never sees what you type in chat."),
+  );
 
   // One value input per field. A secret value is not a login: keep password managers from filling it or offering to save it.
   const inputs = meta.fields.map((field, i) => {
-    const single = h("input", { id: `f-value-${i}`, type: "password", autocomplete: "off", spellcheck: false, ...notALogin });
+    const fieldName = field || "default";
+    const willReplace = exists(field);
+    const single = h("input", { id: `f-value-${i}`, type: "password", autocomplete: "off", spellcheck: false, autocapitalize: "off", ...notALogin });
     const multi = h("textarea", { id: `f-value-multi-${i}`, rows: 6, autocomplete: "off", spellcheck: false, autocapitalize: "off", hidden: true, ...notALogin });
+    const showBtn = h("button", { class: "tbtn", type: "button", "aria-pressed": "false" }, "show");
+    let shown = false;
+    showBtn.addEventListener("click", () => {
+      shown = !shown;
+      single.type = shown ? "text" : "password";
+      showBtn.textContent = shown ? "hide" : "show";
+      showBtn.setAttribute("aria-pressed", String(shown));
+    });
+
+    const fieldLabel = h("label", { htmlFor: single.id }, fieldName);
     const multiToggle = h("input", { id: `f-multiline-${i}`, type: "checkbox" });
     multiToggle.addEventListener("change", () => {
       const [from, to] = multiToggle.checked ? [single, multi] : [multi, single];
@@ -201,25 +225,37 @@ async function load(body: HTMLElement, host: Host, id: string, retry: () => Prom
       from.value = "";
       from.hidden = true;
       to.hidden = false;
+      showBtn.hidden = multiToggle.checked;
+      fieldLabel.htmlFor = to.id;
+      if (!multiToggle.checked) single.type = shown ? "text" : "password";
       to.focus();
     });
-    const group = h(
+
+    const card = h(
       "div",
-      { class: "f" },
-      h("label", { htmlFor: single.id }, meta.fields.length > 1 ? (field === "" ? "Value (default field)" : field) : "Value"),
-      single,
-      multi,
+      { class: "field-card" },
+      h(
+        "div",
+        { class: "fc-head" },
+        fieldLabel,
+        h("span", { class: `fc-badge ${willReplace ? "replace" : "new"}` }, willReplace ? "replaces current value — history kept" : "new field"),
+      ),
+      h("div", { class: "fc-input-wrap" }, single, multi, showBtn),
       h("label", { class: "check", htmlFor: multiToggle.id }, multiToggle, " Multi-line value (shown as typed)"),
-      exists(field)
-        ? h("p", { class: "hint" }, "A value is stored for this field already. A new value replaces the current one; earlier values stay in history.")
-        : h("p", { class: "hint" }, "No value is stored for this field yet."),
     );
-    return { group, value: () => (multiToggle.checked ? multi.value : single.value), focus: () => (multiToggle.checked ? multi : single).focus(), clear: () => ((single.value = ""), (multi.value = "")) };
+    return {
+      card,
+      value: () => (multiToggle.checked ? multi.value : single.value),
+      focus: () => (multiToggle.checked ? multi : single).focus(),
+      clear: () => {
+        single.value = "";
+        multi.value = "";
+      },
+    };
   });
-  const label = meta.fields.length > 1 ? "store values" : exists(meta.fields[0]) ? "replace value" : "store value";
-  const store = h("button", { class: "tbtn tbtn-primary tbtn-big", type: "submit" }, h("kbd", {}, "⏎"), label);
-  const decline = h("button", { class: "tbtn", type: "button" }, "decline");
-  const form = h("form", notALogin, ...inputs.map((x) => x.group), h("div", { class: "row-actions" }, store, decline));
+  const store = h("button", { class: "tbtn tbtn-primary tbtn-big", type: "submit" }, h("kbd", {}, "⏎"), "Store in vault");
+  const decline = h("button", { class: "tbtn", type: "button" }, "Decline");
+  const form = h("form", notALogin, ...inputs.map((x) => x.card), h("div", { class: "row-actions" }, store, decline));
 
   const finish = (text: string) => {
     for (const x of inputs) x.clear();
@@ -261,20 +297,25 @@ async function load(body: HTMLElement, host: Host, id: string, retry: () => Prom
     }
   });
 
-  block.append(form);
-  body.append(h("p", { class: "note" }, "The text above comes from your agent, not from Hort. Enter a value only if you expect this request."));
+  const trust = h(
+    "div",
+    { class: "trust-box" },
+    h("p", {}, "🔒 Encrypted locally with your vault key before sync. Only enter values if you just asked your agent to do this."),
+  );
+  block.append(guide, form, trust);
 }
 
 // Answers request `id` in one write: a set revision per requested field, in
-// the order of meta.fields, on the entry and key the request folds to in the
-// spelling they already have (Append rule against `stored`, which the caller
-// has just pulled), then a describe revision when the description is missing
-// or differs. Nothing is sent when a revision breaks the write rules.
+// the order of meta.fields (empty field names normalized to "default"), on the
+// entry and key the request folds to in the spelling they already have (Append
+// rule against `stored`, which the caller has just pulled), then a describe
+// revision when the description is missing or differs. Nothing is sent when a
+// revision breaks the write rules.
 export async function fulfill(host: Pick<Host, "api" | "ok">, keys: AccountKeys, id: string, meta: RequestMeta, stored: Map<string, Revision[]>, values: string[]): Promise<void> {
   const key = lookupKey(meta.env, meta.context);
   const { name, revisions: entry } = entryOf(stored, meta.name);
   const known = [...entry];
-  meta.fields.forEach((field, i) => known.push({ id: newId(), recordedAt: appendStamp(known, nowNs()), op: "set", ...spelling(known, field, key), value: values[i] }));
+  meta.fields.forEach((field, i) => known.push({ id: newId(), recordedAt: appendStamp(known, nowNs()), op: "set", ...spelling(known, field || "default", key), value: values[i] }));
   if (meta.description !== "" && current(entry).description !== meta.description) {
     known.push({ id: newId(), recordedAt: appendStamp(known, nowNs()), op: "describe", field: "", key: "", value: meta.description });
   }

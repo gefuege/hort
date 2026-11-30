@@ -5,9 +5,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { b64Encode, sha256 } from "../src/wire";
 import { parseShareLink } from "../web/share-core";
-import { answerShared, deleteShared, GONE, openShared, saveShared, send as realSend, SHARE_PATH, type Send } from "../web/share-view";
+import { answerShared, deleteShared, GONE, openShared, saveShared, send as realSend, SHARE_PATH, shareView, type Host as ShareHost, type Send } from "../web/share-view";
 import { current, deriveAccountKeys, type Revision } from "../web/vault-core";
-import { createShare, forgetVault, ownShares, pull, revokeShare, rows, shareAnswer, shareFields, shareTag, takeAnswer, write, type Host } from "../web/vault-view";
+import { createShare, forgetVault, ownShares, pull, revokeShare, shareAnswer, shareFields, shareTag, takeAnswer, write, type Host } from "../web/vault-view";
 
 async function unlockedVault() {
   const accountId = crypto.getRandomValues(new Uint8Array(16));
@@ -105,15 +105,13 @@ describe("share panel", () => {
     expect(shareFields([rev("set", "", "*:*", "v", 1n)], "", "")).toEqual([{ field: "", value: "v" }]);
   });
 
-  it("offers share only on rows whose env and context resolve a value, so a parent without default values has none", () => {
-    // Only prod values: the parent row (env and context any) resolves nothing, the child rows do.
+  it("offers share only on scopes whose env and context resolve a value", () => {
+    // Only prod values: base scope ("", "") resolves nothing, prod scope resolves both fields.
     const entry = [rev("set", "password", "prod:*", "pw", 1n), rev("set", "user", "prod:*", "app", 2n)];
-    const listed = rows(new Map([["db", entry]]), "").rows;
-    const offered = listed.map((r) => [r.kind, shareFields(entry, r.env, r.context).length > 0]);
-    expect(offered).toEqual([
-      ["parent", false],
-      ["child", true],
-      ["child", true],
+    expect(shareFields(entry, "", "")).toEqual([]);
+    expect(shareFields(entry, "prod", "")).toEqual([
+      { field: "password", value: "pw" },
+      { field: "user", value: "app" },
     ]);
   });
 
@@ -260,7 +258,7 @@ describe("recipient requests", () => {
 });
 
 describe("save to my vault", () => {
-  it("saves the fields as default values with the description, and never overwrites an existing secret", async () => {
+  it("saves the fields as default values with the description, normalizes empty field to default, and never overwrites an existing secret", async () => {
     const u = await unlockedVault();
     const { host } = fakeServer();
     await write(host, u, "db", [{ op: "set", field: "", key: "*:*", value: "mine" }]);
@@ -268,6 +266,7 @@ describe("save to my vault", () => {
     await expect(saveShared(host, u, "db", shared)).rejects.toThrow("Your vault has a secret named db already. Pick another name.");
     await expect(saveShared(host, u, "DB", shared)).rejects.toThrow("Your vault has a secret named db already. Pick another name.");
     await saveShared(host, u, "db-staging", shared);
+    await saveShared(host, u, "legacy-single", { name: "legacy-single", description: "", fields: [{ field: "", value: "tok" }], kind: "share" });
     forgetVault();
     const v = await pull(host, u);
     expect([...current(v.entries.get("db")!).values.values()]).toEqual([{ field: "", key: "*:*", value: "mine" }]);
@@ -277,5 +276,174 @@ describe("save to my vault", () => {
       { field: "password", key: "*:*", value: "s3cret" },
       { field: "user", key: "*:*", value: "app" },
     ]);
+    expect([...current(v.entries.get("legacy-single")!).values.values()]).toEqual([{ field: "default", key: "*:*", value: "tok" }]);
   });
+});
+
+type FakeEl = {
+  tag: string;
+  className: string;
+  textContent: string;
+  id: string;
+  type: string;
+  value: string;
+  hidden: boolean;
+  disabled: boolean;
+  isConnected: boolean;
+  attrs: Record<string, string>;
+  children: (FakeEl | string)[];
+  listeners: Record<string, ((e: unknown) => unknown)[]>;
+  append: (...nodes: unknown[]) => void;
+  replaceChildren: (...nodes: unknown[]) => void;
+  remove: () => void;
+  addEventListener: (ev: string, fn: (e: unknown) => unknown) => void;
+  setAttribute: (k: string, v: string) => void;
+  getAttribute: (k: string) => string | null;
+  focus: () => void;
+  select: () => void;
+  click: () => void;
+};
+
+function createFakeDom() {
+  const mk = (tag: string, props: Record<string, unknown> = {}, ...children: unknown[]): FakeEl => {
+    const el: FakeEl = {
+      tag,
+      className: "",
+      textContent: "",
+      id: "",
+      type: "",
+      value: "",
+      hidden: false,
+      disabled: false,
+      isConnected: true,
+      attrs: {},
+      children: [],
+      listeners: {},
+      append(...nodes) {
+        for (const n of nodes) if (n !== null && n !== false && n !== undefined) this.children.push(n as FakeEl | string);
+      },
+      replaceChildren(...nodes) {
+        this.children = [];
+        this.append(...nodes);
+      },
+      remove() {
+        this.isConnected = false;
+      },
+      addEventListener(ev, fn) {
+        (this.listeners[ev] ??= []).push(fn);
+      },
+      setAttribute(k, v) {
+        this.attrs[k] = v;
+      },
+      getAttribute(k) {
+        return this.attrs[k] ?? null;
+      },
+      focus() {},
+      select() {},
+      click() {
+        for (const fn of this.listeners.click ?? []) fn({ preventDefault() {} });
+      },
+    };
+    for (const [k, v] of Object.entries(props)) {
+      if (v === undefined || v === false) continue;
+      if (k === "class") el.className = String(v);
+      else if (k === "id" || k === "type" || k === "value" || k === "hidden" || k === "disabled") (el as Record<string, unknown>)[k] = v;
+      else el.attrs[k] = String(v);
+    }
+    el.append(...children);
+    return el;
+  };
+  const walk = (root: FakeEl, pred: (el: FakeEl) => boolean, out: FakeEl[] = []): FakeEl[] => {
+    if (pred(root)) out.push(root);
+    for (const c of root.children) if (typeof c !== "string") walk(c, pred, out);
+    return out;
+  };
+  const textOf = (el: FakeEl | string): string => (typeof el === "string" ? el : el.textContent + el.children.map(textOf).join(""));
+  return { mk, walk, textOf };
+}
+
+describe("shareView DOM behavior", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("renders a neutral zero-knowledge gate, toggles masked request fields, and renders share cards with CLI details", async () => {
+    const u = await unlockedVault();
+    const { host, send, shares } = fakeServer();
+    const reqLink = await createShare(host, u, "https://hort.test", { name: "stripe", description: "Payments", fields: [{ field: "client_id", value: "pk_1" }, { field: "secret", value: "" }], kind: "request" }, "Lars", 3600);
+    const parsedReq = parseShareLink(reqLink)!;
+
+    const dom = createFakeDom();
+    vi.stubGlobal("location", { hash: new URL(reqLink).hash, origin: "https://hort.test" });
+    vi.stubGlobal("window", { setTimeout, clearTimeout });
+    vi.stubGlobal("confirm", () => true);
+    vi.stubGlobal("fetch", async (input: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+      const tokenStr = init?.headers?.["Hort-Share-Token"] ?? "";
+      const token = Uint8Array.from(atob(tokenStr), (c) => c.charCodeAt(0));
+      return send((init?.method ?? "GET") as "POST" | "DELETE", input, token, init?.body);
+    });
+
+    const main = dom.mk("main");
+    const uiHost: ShareHost = {
+      h: dom.mk as unknown as ShareHost["h"],
+      messageOf: (e) => (e instanceof Error ? e.message : String(e)),
+      api: host.api,
+      ok: host.ok,
+      unlocked: () => null,
+      sessionLost: () => {},
+    };
+    shareView(main as unknown as HTMLElement, uiHost, `/s/${parsedReq.shareId}`);
+
+    // Gate must stay neutral before unlock (no "shared a secret" probe).
+    const gateText = dom.textOf(main);
+    expect(gateText).toContain("> encrypted credential link");
+    expect(gateText).not.toContain("Someone shared a secret");
+    expect(dom.walk(main, (e) => e.className.includes("trust-box"))).toHaveLength(1);
+
+    // Unlock as Lars -> request view.
+    const nameInput = dom.walk(main, (e) => e.id === "f-share-name")[0];
+    nameInput.value = "Lars";
+    const gateForm = dom.walk(main, (e) => e.tag === "form")[0];
+    await gateForm.listeners.submit[0]({ preventDefault() {} });
+
+    const reqText = dom.textOf(main);
+    expect(reqText).toContain("> credentials requested from you");
+    expect(dom.walk(main, (e) => e.className.includes("guide-box"))).toHaveLength(1);
+    expect(dom.walk(main, (e) => e.className.includes("trust-details"))).toHaveLength(1);
+    const badges = dom.walk(main, (e) => e.className.includes("fc-badge")).map((e) => [e.className, dom.textOf(e)]);
+    expect(badges).toEqual([
+      ["fc-badge prefilled", "pre-filled — please check"],
+      ["fc-badge missing", "missing — please enter"],
+    ]);
+
+    // Field inputs are masked by default via type="password" and toggled by [show]/[hide].
+    const secretInput = dom.walk(main, (e) => e.id === "f-answer-1")[0];
+    expect(secretInput.type).toBe("password");
+    const showButtons = dom.walk(main, (e) => e.tag === "button" && dom.textOf(e) === "show");
+    expect(showButtons).toHaveLength(2);
+    showButtons[1].click();
+    expect(secretInput.type).toBe("text");
+    expect(showButtons[1].textContent).toBe("hide");
+    showButtons[1].click();
+    expect(secretInput.type).toBe("password");
+    expect(showButtons[1].textContent).toBe("show");
+
+    // Submit answer and verify server received answered state.
+    secretInput.value = "sk_live_123";
+    const reqForm = dom.walk(main, (e) => e.tag === "form")[0];
+    await reqForm.listeners.submit[0]({ preventDefault() {} });
+    expect(shares.get(parsedReq.shareId)!.state).toBe("answered");
+
+    // Share view (kind === "share") renders field cards + collapsible .cli-details + primary delete button.
+    const shareLink = await createShare(host, u, "https://hort.test", { name: "db", description: "", fields: [{ field: "password", value: "pw" }], kind: "share" }, "Lars", 3600);
+    const parsedShare = parseShareLink(shareLink)!;
+    vi.stubGlobal("location", { hash: new URL(shareLink).hash, origin: "https://hort.test" });
+    const main2 = dom.mk("main");
+    shareView(main2 as unknown as HTMLElement, uiHost, `/s/${parsedShare.shareId}`);
+    dom.walk(main2, (e) => e.id === "f-share-name")[0].value = "Lars";
+    await dom.walk(main2, (e) => e.tag === "form")[0].listeners.submit[0]({ preventDefault() {} });
+
+    expect(dom.textOf(main2)).toContain("> credentials shared with you");
+    expect(dom.walk(main2, (e) => e.className.includes("cli-details"))).toHaveLength(1);
+    expect(dom.textOf(dom.walk(main2, (e) => e.className.includes("cli-details"))[0])).toContain("hort take 'https://hort.test/s/");
+    expect(dom.walk(main2, (e) => e.tag === "button" && e.className.includes("tbtn-primary") && dom.textOf(e) === "I have them — delete link")).toHaveLength(1);
+  }, 60_000);
 });

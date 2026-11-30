@@ -1,9 +1,26 @@
 // The /vault data path against a fake server (refused sessions, and a write
-// that a fresh pull reads back), the per-value rows and filter, and the keys.
+// that a fresh pull reads back), 1-row-per-secret list and filter, scope
+// resolution + legacy "" -> "default" migration, and keyboard commands.
 import { beforeEach, describe, expect, it } from "vitest";
 import { b64Decode } from "../src/wire";
 import { current, deriveAccountKeys, entryOf, history, resolve, type Op, type Revision } from "../web/vault-core";
-import { command, envContext, sharedPrefix, forgetVault, pull, rowLabel, rows, secondsLeft, SignInRequired, write, type Host } from "../web/vault-view";
+import {
+  buildEditorChanges,
+  cellId,
+  command,
+  envContext,
+  forgetVault,
+  pull,
+  resolveScopeField,
+  rowLabel,
+  rows,
+  savedCellsFromCurrent,
+  secondsLeft,
+  sharedPrefix,
+  SignInRequired,
+  write,
+  type Host,
+} from "../web/vault-view";
 
 async function unlockedVault() {
   const accountId = crypto.getRandomValues(new Uint8Array(16));
@@ -43,7 +60,7 @@ describe("vault-view", () => {
     for (const status of [401, 409]) {
       forgetVault();
       await expect(pull(fakeServer(status).host, u)).rejects.toBeInstanceOf(SignInRequired);
-      await expect(write(fakeServer(status).host, u, "db", [{ op: "set", field: "", key: "*:*", value: "v" }])).rejects.toBeInstanceOf(SignInRequired);
+      await expect(write(fakeServer(status).host, u, "db", [{ op: "set", field: "default", key: "*:*", value: "v" }])).rejects.toBeInstanceOf(SignInRequired);
     }
     await expect(pull(fakeServer(409).host, u)).rejects.toThrow("signed in to a different account");
   });
@@ -92,9 +109,8 @@ describe("vault-view", () => {
     expect([saved.name, saved.written[0].key]).toEqual(["X", "dev:Heine"]);
     forgetVault();
     const result = rows((await pull(host, u)).entries, "");
-    expect(result.rows.filter((r) => r.kind === "child").map((r) => [r.field, r.env, r.context])).toEqual([["password", "PROD", "Heine"], ["password", "PROD", "x"], ["user", "dev", "Heine"]]);
-    // The editor selects the saved row by the name and key the write resolved.
-    expect(result.rows.some((r) => r.id === JSON.stringify([saved.name, saved.written[0].field, saved.written[0].key]))).toBe(true);
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0]).toMatchObject({ name: "X", fields: ["password", "user"], scopes: ["PROD:Heine", "PROD:x", "dev:Heine"], values: 3 });
   });
 
   it("sends a batch of set, delete and describe changes as one write", async () => {
@@ -124,9 +140,67 @@ describe("vault-view", () => {
   it("refuses an invalid write before anything is sent", async () => {
     const u = await unlockedVault();
     const { host, rows } = fakeServer();
-    await expect(write(host, u, "has space", [{ op: "set", field: "", key: "*:*", value: "v" }])).rejects.toThrow("does not meet the rules");
-    await expect(write(host, u, "db", [{ op: "set", field: "", key: "a:b:c", value: "v" }])).rejects.toThrow("env and context");
+    await expect(write(host, u, "has space", [{ op: "set", field: "default", key: "*:*", value: "v" }])).rejects.toThrow("does not meet the rules");
+    await expect(write(host, u, "db", [{ op: "set", field: "default", key: "a:b:c", value: "v" }])).rejects.toThrow("env and context");
     expect(rows).toEqual([]);
+  });
+
+  it("migrates a legacy empty field to default atomically on edit and save", async () => {
+    const u = await unlockedVault();
+    const { host, posts } = fakeServer();
+    await write(host, u, "npm", [{ op: "set", field: "", key: "*:*", value: "legacy-token" }]);
+    forgetVault();
+    const v = await pull(host, u);
+    const cur = current(v.entries.get("npm")!);
+    const saved = savedCellsFromCurrent(cur);
+    expect(saved.get(cellId("default", "*:*"))).toEqual({ field: "default", key: "*:*", value: "legacy-token", legacyEmptyField: true });
+
+    const draft = new Map([[cellId("default", "*:*"), { field: "default", key: "*:*", value: "rotated-token" }]]);
+    const { changes, logicalCount } = buildEditorChanges({ saved, draft, deleted: new Set(), savedDesc: "", nextDesc: "" });
+    expect(logicalCount).toBe(1);
+    expect(changes).toEqual([
+      { op: "set", field: "default", key: "*:*", value: "rotated-token" },
+      { op: "delete", field: "", key: "*:*", value: "" },
+    ]);
+
+    const beforePosts = posts();
+    await write(host, u, "npm", changes);
+    expect(posts()).toBe(beforePosts + 1);
+
+    forgetVault();
+    const v2 = await pull(host, u);
+    const revs = v2.entries.get("npm")!;
+    expect(resolve(revs, "default", "", "")).toBe("rotated-token");
+    expect(resolve(revs, "", "", "")).toBeNull();
+    expect(rows(v2.entries, "").rows[0].fields).toEqual(["default"]);
+  });
+
+  it("resolves scope inheritance and builds delete changes for legacy and named fields", () => {
+    const cur = current([
+      { id: "1", recordedAt: 1n, op: "set", field: "", key: "*:*", value: "base-pw" },
+      { id: "2", recordedAt: 2n, op: "set", field: "default", key: "prod:*", value: "prod-pw" },
+      { id: "3", recordedAt: 3n, op: "set", field: "api_key", key: "*:*", value: "base-key" },
+      { id: "4", recordedAt: 4n, op: "set", field: "api_key", key: "prod:tenant-a", value: "tenant-key" },
+    ]);
+    const saved = savedCellsFromCurrent(cur);
+    const draft = new Map<string, { field: string; key: string; value: string }>();
+    const deleted = new Set<string>();
+
+    expect(resolveScopeField(saved, draft, deleted, "default", "*:*")).toEqual({ source: "base", value: "base-pw" });
+    expect(resolveScopeField(saved, draft, deleted, "default", "prod:*")).toEqual({ source: "ovr", value: "prod-pw" });
+    expect(resolveScopeField(saved, draft, deleted, "default", "prod:tenant-a")).toEqual({ source: "inherited", value: "prod-pw", from: "prod" });
+    expect(resolveScopeField(saved, draft, deleted, "api_key", "prod:tenant-a")).toEqual({ source: "ovr", value: "tenant-key" });
+    expect(resolveScopeField(saved, draft, deleted, "api_key", "staging:*")).toEqual({ source: "inherited", value: "base-key", from: "base" });
+    expect(resolveScopeField(saved, draft, deleted, "missing", "staging:*")).toEqual({ source: "unset", value: null });
+
+    // Resetting prod:* default override and removing legacy base default field:
+    deleted.add(cellId("default", "prod:*"));
+    deleted.add(cellId("default", "*:*"));
+    const { changes } = buildEditorChanges({ saved, draft, deleted, savedDesc: "", nextDesc: "" });
+    expect(changes).toEqual([
+      { op: "delete", field: "default", key: "prod:*", value: "" },
+      { op: "delete", field: "", key: "*:*", value: "" },
+    ]);
   });
 });
 
@@ -143,7 +217,7 @@ describe("legacy duplicates", () => {
   it("shows one row with the first spelling and the newest value", () => {
     const result = rows(stored, "");
     expect(result.secrets).toBe(1);
-    expect(result.rows.map((r) => [r.name, r.field, r.env, r.value])).toEqual([["DHL-Developer-Portal", "", "", null], ["DHL-Developer-Portal", "api-secret", "TEST", "newest"]]);
+    expect(result.rows.map((r) => [r.name, r.fields, r.scopes, r.values])).toEqual([["DHL-Developer-Portal", ["api-secret"], ["TEST:*"], 1]]);
   });
 
   it("keeps the older value in the history and resolves in any case", () => {
@@ -172,13 +246,13 @@ describe("vault rows", () => {
     expect(sharedPrefix("", "npm")).toBe(0);
   });
 
-  it("marks the shared prefix on the first row of a secret, per visible row", () => {
+  it("marks the shared prefix on each secret row", () => {
     const e = new Map<string, Revision[]>([
-      ["aaas-cert.api-key", [rev("set", "", "*:*", "a")]],
-      ["aaas-cert.auth-flow", [rev("set", "", "*:*", "b"), rev("set", "x", "*:*", "c")]],
+      ["aaas-cert.api-key", [rev("set", "default", "*:*", "a")]],
+      ["aaas-cert.auth-flow", [rev("set", "default", "*:*", "b"), rev("set", "x", "*:*", "c")]],
     ]);
-    expect(rows(e, "").rows.map((x) => x.prefix)).toEqual([0, 10, 0, 0]);
-    expect(rows(e, "auth").rows.map((x) => x.prefix)).toEqual([0, 0, 0]);
+    expect(rows(e, "").rows.map((x) => x.prefix)).toEqual([0, 10]);
+    expect(rows(e, "auth").rows.map((x) => x.prefix)).toEqual([0]);
   });
 
   it("combines env and context in one label, an empty env staying empty", () => {
@@ -188,50 +262,46 @@ describe("vault rows", () => {
     expect(envContext({ env: "", context: "" })).toBe("");
   });
 
-  it("lists an entry with named fields as a parent row and one child row per value", () => {
-    const r = rows(entries, "");
-    expect(r.rows.map((x) => [x.kind, x.guide, x.again, x.fields])).toEqual([
-      ["parent", "", false, 2],
-      ["child", "├─ ", false, 0],
-      ["child", "└─ ", false, 0],
-      ["single", "", false, 0],
-      ["single", "", false, 0],
-      ["parent", "", false, 1],
-      ["child", "├─ ", false, 0],
-      ["child", "└─ ", true, 0],
-    ]);
-    expect(r.rows[0].value).toBeNull();
-    expect(new Set(r.rows.map((x) => x.id)).size).toBe(r.rows.length);
-  });
-
-  it("shows a parent with only the children a field filter matches", () => {
-    expect(rows(entries, "username").rows.map(rowLabel)).toEqual(["db", "db username"]);
-    expect(rows(entries, "username").rows.map((x) => x.guide)).toEqual(["", "└─ "]);
-  });
-
-  it("lists one row per value, the entry's name and description on its first row only", () => {
+  it("lists one row per visible secret with normalized field names and scopes", () => {
     const r = rows(entries, "");
     expect(r.secrets).toBe(4);
     expect(r.values).toBe(5);
-    expect(r.rows.map(rowLabel)).toEqual(["db", "db password · env prod", "db username", "notes", "npm", "stripe", "stripe secret_key · env prod · context tenant-a", "stripe secret_key · env staging"]);
-    expect(r.rows.map((x) => x.first)).toEqual([true, false, false, true, true, true, false, false]);
-    expect(r.rows.find((x) => x.name === "notes")!.value).toBeNull();
+    expect(r.rows.map((x) => [x.name, x.fields, x.scopes, x.values])).toEqual([
+      ["db", ["password", "username"], ["*:*", "prod:*"], 2],
+      ["notes", [], [], 0],
+      ["npm", ["default"], ["*:*"], 1],
+      ["stripe", ["secret_key"], ["prod:tenant-a", "staging:*"], 2],
+    ]);
+    expect(rowLabel(r.rows[0])).toBe("db · password, username · base, prod");
+    expect(rowLabel(r.rows[2])).toBe("npm · default · base");
   });
 
-  it("matches individual values by their field, env or context, and every value by the entry's name or description", () => {
-    expect(rows(entries, "prod").rows.map(rowLabel)).toEqual(["db", "db password · env prod", "stripe", "stripe secret_key · env prod · context tenant-a"]);
-    expect(rows(entries, "payments staging").rows.map(rowLabel)).toEqual(["stripe", "stripe secret_key · env staging"]);
-    expect(rows(entries, "DB").rows).toHaveLength(3);
-    expect(rows(entries, "default").rows.map(rowLabel)).toEqual(["npm"]);
-    const tenant = rows(entries, "tenant-a").rows;
-    expect(tenant.map((x) => [x.name, x.first])).toEqual([["stripe", true], ["stripe", false]]);
+  it("matches secrets by name, description, field names or scopes", () => {
+    expect(rows(entries, "username").rows.map((r) => r.name)).toEqual(["db"]);
+    expect(rows(entries, "prod").rows.map((r) => r.name)).toEqual(["db", "stripe"]);
+    expect(rows(entries, "payments staging").rows.map((r) => r.name)).toEqual(["stripe"]);
+    expect(rows(entries, "DB").rows.map((r) => r.name)).toEqual(["db"]);
+    expect(rows(entries, "default").rows.map((r) => r.name)).toEqual(["npm"]);
+    expect(rows(entries, "tenant-a").rows.map((r) => r.name)).toEqual(["stripe"]);
     expect(rows(entries, "nothing-like-this").rows).toEqual([]);
   });
 });
 
 describe("vault keys", () => {
   it("maps keys by focus: list shortcuts, filter hand-off, editor typing, inline confirm", () => {
-    expect(["/", "ArrowDown", "ArrowUp", "Enter", "c", "e", "s", "d", "n", "r"].map((k) => command(k, "list", false))).toEqual(["filter", "down", "up", "show", "copy", "edit", "share", "delete", "new", "refresh"]);
+    expect(["/", "ArrowDown", "ArrowUp", "Enter", "c", "e", "s", "d", "n", "a", "r"].map((k) => command(k, "list", false))).toEqual([
+      "filter",
+      "down",
+      "up",
+      "show",
+      "copy",
+      "edit",
+      "share",
+      "delete",
+      "new",
+      "ask",
+      "refresh",
+    ]);
     expect(command("s", "editor", false)).toBeNull();
     expect(command("s", "list", true)).toBeNull();
     expect(command("x", "list", false)).toBeNull();
@@ -241,8 +311,8 @@ describe("vault keys", () => {
     expect(command("c", "editor", false)).toBeNull();
     expect(command("Enter", "button", false)).toBeNull();
     expect(command("c", "button", false)).toBe("copy");
-    expect([command("y", "list", true), command("a", "list", true), command("n", "list", true), command("c", "list", true)]).toEqual(["yes", "all", "no", null]);
-    expect(command("a", "list", false)).toBeNull();
+    expect([command("y", "list", true), command("a", "list", true), command("n", "list", true), command("c", "list", true)]).toEqual(["yes", null, "no", null]);
+    expect(command("a", "list", false)).toBe("ask");
     expect(command("a", "editor", true)).toBeNull();
     for (const focus of ["list", "filter", "editor", "button"] as const) expect(command("Escape", focus, true)).toBe("close");
   });
