@@ -274,6 +274,10 @@ describe("vault rows", () => {
     ]);
     expect(rowLabel(r.rows[0])).toBe("db · password, username · base, prod");
     expect(rowLabel(r.rows[2])).toBe("npm · default · base");
+    expect(rowLabel(r.rows[3])).toBe("stripe · secret_key · prod/tenant-a, staging");
+    expect(rowLabel({ name: "apple", fields: ["app_specific_password"], scopes: ["*:*", "*:gf", "*:leitstand"] })).toBe(
+      "apple · app_specific_password · base, */gf, */leitstand",
+    );
   });
 
   it("matches secrets by name, description, field names or scopes", () => {

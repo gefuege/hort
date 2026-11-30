@@ -330,7 +330,9 @@ export const envContext = (r: { env: string; context: string }) => (r.context ? 
 
 const scopeLabel = (key: string, baseText = "base") => {
   if (key === "*:*") return baseText;
-  return envContext(splitKey(key)).trimStart();
+  const { env, context } = splitKey(key);
+  if (env && context) return `${env}/${context}`;
+  return env || `*/${context}`;
 };
 
 const validScopePart = (p: string) => p === "" || (!p.includes("*") && !p.includes(":") && !CONTROL_OR_SPACE.test(p));
@@ -758,21 +760,26 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     } else {
       const nowS = Date.now() / 1000;
       const latestShare = answered ?? activeShares[0];
-      const noteText = answered
-        ? `● answer from ${answered.recipient}`
-        : latestShare
-          ? (shareTag(latestShare, nowS) ?? r.description)
-          : r.description;
-      const scopesText = r.scopes.map((k) => scopeLabel(k)).join(" · ");
+      const shareText = answered ? `● answer (${answered.recipient})` : latestShare ? shareTag(latestShare, nowS) : null;
+      const nonBase = r.scopes.filter((k) => k !== "*:*");
+      const fieldSummary = r.fields.length > 1 ? `${r.fields.length}f` : r.fields.length === 1 && foldKey(r.fields[0]) !== "default" ? r.fields[0] : "";
+      const scopeSummary = nonBase.length > 2 ? `${nonBase.length} scopes` : nonBase.map((k) => scopeLabel(k)).join(" · ");
+      const metaParts = [fieldSummary, scopeSummary].filter(Boolean);
       const copyable = primaryValue(r.name);
       const actBtn = (key: string, label: string, runAct: () => void, cls?: string) =>
         h("button", { type: "button", class: cls, onclick: () => runAct() }, h("u", {}, key), ` ${label}`);
 
       li.append(
-        h("span", { class: "sr-name", title: r.name }, ...nameNodes(r.name, r.prefix)),
-        h("span", { class: "sr-fields", title: r.fields.join(", ") || undefined }, r.fields.join(", ")),
-        h("span", { class: "sr-scopes", title: scopesText || undefined }, scopesText),
-        h("span", { class: "sr-note", title: noteText || undefined }, noteText),
+        h(
+          "span",
+          { class: "sr-top" },
+          h("span", { class: "sr-name", title: r.name }, ...nameNodes(r.name, r.prefix)),
+          metaParts.length
+            ? h("span", { class: "sr-meta", title: [r.fields.join(", "), r.scopes.map((k) => scopeLabel(k)).join(" · ")].filter(Boolean).join(" | ") }, metaParts.join(" · "))
+            : null,
+          shareText ? h("span", { class: `sr-status${answered ? "" : " shared"}`, title: shareText }, shareText) : null,
+        ),
+        ...(r.description ? [h("span", { class: "sr-desc", title: r.description }, r.description)] : []),
         h(
           "span",
           { class: "sr-act" },
@@ -809,12 +816,16 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
       "aria-label": name,
     });
     const nowS = Date.now() / 1000;
-    const noteText = answered ? `● answer from ${s.recipient}` : (shareTag(s, nowS) ?? "");
+    const shareText = answered ? `● answer (${s.recipient})` : (shareTag(s, nowS) ?? "");
+    const scopeText = s.env || s.context ? scopeLabel(lookupKey(s.env, s.context)) : "";
     li.append(
-      h("span", { class: "sr-name", title: name }, ...breakable(name)),
-      h("span", { class: "sr-fields" }, "pending"),
-      h("span", { class: "sr-scopes" }, s.env || s.context ? scopeLabel(lookupKey(s.env, s.context)) : "base"),
-      h("span", { class: "sr-note" }, noteText),
+      h(
+        "span",
+        { class: "sr-top" },
+        h("span", { class: "sr-name", title: name }, ...breakable(name)),
+        scopeText ? h("span", { class: "sr-meta" }, scopeText) : null,
+        shareText ? h("span", { class: `sr-status${answered ? "" : " shared"}`, title: shareText }, shareText) : null,
+      ),
       h(
         "span",
         { class: "sr-act" },
