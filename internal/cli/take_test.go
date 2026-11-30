@@ -207,6 +207,9 @@ func wantSaved(t *testing.T, name string, secret vault.SharedSecret) {
 		t.Fatalf("entry %s: %+v", name, info)
 	}
 	for _, v := range info.Variants {
+		if v.Field == "" {
+			t.Fatalf("variant %+v still has empty field", v)
+		}
 		if v.Env != "*" || v.Context != "*" {
 			t.Fatalf("variant %+v is not the default", v)
 		}

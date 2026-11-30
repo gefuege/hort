@@ -87,10 +87,10 @@ func TestCLIListDescribeSearchHistory(t *testing.T) {
 		t.Fatalf("list --json: %v, %+v", err, out)
 	}
 	db := list[1]
-	if db["name"] != "db" || db["description"] != "main database" || len(db["fields"].([]any)) != 1 || len(db["variants"].([]any)) != 2 {
+	if db["name"] != "db" || db["description"] != "main database" || len(db["fields"].([]any)) != 2 || len(db["variants"].([]any)) != 2 {
 		t.Fatalf("db entry: %v", db)
 	}
-	if text := hortOK(t, home, "list"); !strings.Contains(text.stdout, "db") || !strings.Contains(text.stdout, "[fields: password]") || strings.Contains(text.stdout+text.stderr, "v-pw") {
+	if text := hortOK(t, home, "list"); !strings.Contains(text.stdout, "db") || !strings.Contains(text.stdout, "[fields: default, password]") || strings.Contains(text.stdout+text.stderr, "v-pw") {
 		t.Fatalf("list: %+v", text)
 	}
 
@@ -98,7 +98,7 @@ func TestCLIListDescribeSearchHistory(t *testing.T) {
 	err := json.Unmarshal([]byte(hortOK(t, home, "describe", "db", "--json").stdout), &one)
 	fields, _ := one["fields"].([]any)
 	variants, _ := one["variants"].([]any)
-	if err != nil || one["name"] != "db" || one["description"] != "main database" || len(fields) != 1 || fields[0] != "password" || len(variants) != 2 {
+	if err != nil || one["name"] != "db" || one["description"] != "main database" || len(fields) != 2 || fields[0] != "default" || fields[1] != "password" || len(variants) != 2 {
 		t.Fatalf("describe --json: %v %v", err, one)
 	}
 	if text := hortOK(t, home, "describe", "db"); !strings.Contains(text.stdout, "db") || !strings.Contains(text.stdout, "password") || strings.Contains(text.stdout+text.stderr, "v-default") || strings.Contains(text.stdout+text.stderr, "v-pw") {
@@ -181,7 +181,7 @@ func TestCLILockedExitCodeForNewCommands(t *testing.T) {
 	home := newVault(t)
 	hortOK(t, home, "set", "t", "--value", "v")
 	hortOK(t, home, "lock")
-	for _, args := range [][]string{{"get", "t"}, {"set", "t", "--value", "v"}, {"delete", "t"}, {"list"}, {"describe", "t"}, {"search", "t"}, {"history", "t"}} {
+	for _, args := range [][]string{{"get", "t"}, {"set", "t", "--value", "v"}, {"delete", "t"}, {"list"}, {"describe", "t"}, {"search", "t"}, {"history", "t"}, {"migrate-fields"}} {
 		wantError(t, hort(t, home, args...), 2, "")
 	}
 	// take stops at the locked vault before any request to the link's origin.
@@ -231,4 +231,54 @@ func TestCLILegacyEntryReadableAndDeletable(t *testing.T) {
 	wantError(t, hort(t, home, "set", "my legacy name", "--value", "new"), 1, "delete it and create it again under a valid name")
 	hortOK(t, home, "delete", "my legacy name")
 	wantError(t, hort(t, home, "get", "my legacy name", "--env", "prod", "--context", "ctx:with:colons"), 1, "not found")
+}
+
+func TestCLIMigrateFields(t *testing.T) {
+	home := newVault(t)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	ref, err := vault.PrimaryRef()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := vault.LoadSessionFor(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = vault.UpdateVault(ref, key, func(data *vault.VaultData) error {
+		for _, r := range []struct{ name, field, key, val string }{
+			{"svc", "", "*:*", "svc-secret-value"},
+			{"coll", "", "*:*", "coll-legacy-value"},
+			{"coll", "default", "*:*", "coll-explicit-value"},
+		} {
+			rev, err := vault.NewRevision("set", r.key, r.val)
+			if err != nil {
+				return err
+			}
+			rev.Field = r.field
+			data.Append(r.name, rev)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := hortOK(t, home, "migrate-fields")
+	if res.stdout != "" || !strings.Contains(res.stderr, "Migrated 1") || !strings.Contains(res.stderr, "coll (*:*)") {
+		t.Fatalf("migrate-fields output: %+v", res)
+	}
+	for _, secret := range []string{"svc-secret-value", "coll-legacy-value", "coll-explicit-value"} {
+		if strings.Contains(res.stdout+res.stderr, secret) {
+			t.Fatalf("migrate-fields leaked secret %q: %+v", secret, res)
+		}
+	}
+	wantStdout(t, hort(t, home, "get", "svc", "default"), "svc-secret-value")
+	wantStdout(t, hort(t, home, "get", "svc"), "svc-secret-value")
+	wantStdout(t, hort(t, home, "get", "coll", "default"), "coll-explicit-value")
+
+	res2 := hortOK(t, home, "migrate-fields")
+	if res2.stdout != "" || !strings.Contains(res2.stderr, "Migrated 0") {
+		t.Fatalf("second migrate-fields output: %+v", res2)
+	}
 }

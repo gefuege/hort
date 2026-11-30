@@ -13,4 +13,7 @@ func TestTupleIsTheSetOfFields(t *testing.T) {
 	if makeTuple("x", []string{""}, "", "") == makeTuple("x", []string{"token"}, "", "") {
 		t.Fatal("default field and a named field are the same request")
 	}
+	if makeTuple("x", []string{""}, "", "") != makeTuple("x", []string{"default"}, "", "") {
+		t.Fatal("empty field and explicit default field must match")
+	}
 }

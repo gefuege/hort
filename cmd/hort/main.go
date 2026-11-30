@@ -216,6 +216,15 @@ func main() {
 		},
 	})
 
+	root.AddCommand(&cobra.Command{
+		Use:   "migrate-fields",
+		Short: "Move legacy unnamed default field values into field \"default\"",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cli.CmdMigrateFields()
+		},
+	})
+
 	syncCmd := &cobra.Command{
 		Use:   "sync",
 		Short: "Sync with the server; the first run registers the account",

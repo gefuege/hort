@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/gefuege/hort/internal/helptext"
+	"github.com/gefuege/hort/internal/store"
 	"github.com/gefuege/hort/internal/vault"
 )
 
@@ -41,5 +42,25 @@ func CmdMigrate() error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Run `hort sync` to register this vault on %s.\n", created.Server)
+	return nil
+}
+
+// CmdMigrateFields moves legacy unnamed default field values into the explicit
+// "default" field without overwriting existing "default" values.
+func CmdMigrateFields() error {
+	ref, key := requireKey()
+	autoSync(ref, key)
+	migrated, skipped, err := store.New(ref, key).MigrateDefaultFields()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Migrated %d default field value(s).\n", migrated)
+	if len(skipped) > 0 {
+		fmt.Fprintf(os.Stderr, "Skipped %d collision(s) (field %q already exists):\n", len(skipped), store.DefaultField)
+		for _, entry := range skipped {
+			fmt.Fprintf(os.Stderr, "  %s\n", entry)
+		}
+	}
+	autoSync(ref, key)
 	return nil
 }

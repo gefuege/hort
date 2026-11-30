@@ -51,6 +51,11 @@ func CmdTake(link, as string) error {
 	if as == "" {
 		as = shared.Name
 	}
+	for i := range shared.Fields {
+		if shared.Fields[i].Field == "" {
+			shared.Fields[i].Field = store.DefaultField
+		}
+	}
 	// Sync first, as reads do, so the name check sees secrets of other devices.
 	autoSync(ref, key)
 	err = store.New(ref, key).SaveShared(as, shared.Description, shared.Fields)

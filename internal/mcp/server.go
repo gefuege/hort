@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gefuege/hort/internal/api"
+	"github.com/gefuege/hort/internal/store"
 	"github.com/gefuege/hort/internal/vault"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -68,7 +69,7 @@ var toolSchemas = struct{ in, out map[string]any }{
 		"properties": map[string]any{
 			"name":        map[string]any{"type": "string", "description": "Secret name in Hort"},
 			"description": map[string]any{"type": "string", "description": "What the secret is for"},
-			"fields":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Up to 16 named fields of this secret, for example api-key and api-secret; omit for the default field"},
+			"fields":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Up to 16 named fields of this secret, for example api-key and api-secret; omit for the 'default' field"},
 			"env":         map[string]any{"type": "string", "description": "Environment, for example prod"},
 			"context":     map[string]any{"type": "string", "description": "Context, for example a tenant"},
 		},
@@ -108,10 +109,28 @@ type tuple struct{ name, fields, key string }
 func makeTuple(name string, fields []string, env, context string) tuple {
 	folded := make([]string, len(fields))
 	for i, f := range fields {
+		if f == "" {
+			f = store.DefaultField
+		}
 		folded[i] = vault.FoldKey(f)
 	}
 	sort.Strings(folded)
 	return tuple{vault.FoldKey(name), strings.Join(folded, "\n"), vault.FoldKey(vault.MakeLookupKey(env, context))}
+}
+
+func normalizeFields(fields []string) []string {
+	if len(fields) == 0 {
+		return []string{store.DefaultField}
+	}
+	out := make([]string, len(fields))
+	for i, f := range fields {
+		if f == "" {
+			out[i] = store.DefaultField
+		} else {
+			out[i] = f
+		}
+	}
+	return out
 }
 
 // New returns the MCP server with its one tool.
@@ -157,10 +176,8 @@ func validate(in Input) error {
 }
 
 func (s *server) requestSecret(ctx context.Context, req *sdk.CallToolRequest, in Input) (*sdk.CallToolResult, Output, error) {
+	in.Fields = normalizeFields(in.Fields)
 	out := Output{Status: "pending", Name: in.Name, Fields: in.Fields, Env: in.Env, Context: in.Context}
-	if len(in.Fields) == 0 {
-		in.Fields = []string{""}
-	}
 	if err := validate(in); err != nil {
 		return nil, Output{}, err
 	}

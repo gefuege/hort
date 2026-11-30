@@ -422,6 +422,7 @@ func TestFieldsRefused(t *testing.T) {
 		{seventeen, "1 to 16 fields"},
 		{[]string{"api-key", "API-Key"}, "appears twice"},
 		{[]string{"", ""}, "appears twice"},
+		{[]string{"", "default"}, "appears twice"},
 		{[]string{"ok", "Bad Field"}, "must match"},
 	} {
 		res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "request_secret", Arguments: map[string]any{"name": "x", "description": "y", "fields": c.fields}})
@@ -491,6 +492,101 @@ func TestStdioBinary(t *testing.T) {
 	raw, _ := json.Marshal(res)
 	if !res.IsError || !strings.Contains(string(raw), "Hort is locked") {
 		t.Fatalf("locked: %s", raw)
+	}
+}
+
+func TestRequestSecretDefaultsEmptyFieldToDefault(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	var createdMetaCT []byte
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/v1/requests":
+			_ = json.NewEncoder(w).Encode(map[string]any{"requests": []any{}})
+		case r.Method == "POST" && r.URL.Path == "/api/v1/requests":
+			var body struct {
+				ID     string `json:"id"`
+				MetaCT []byte `json:"meta_ct"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			createdMetaCT = body.MetaCT
+			w.WriteHeader(http.StatusCreated)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	defer func(c *http.Client) { api.HTTPClient = c }(api.HTTPClient)
+	api.HTTPClient = srv.Client()
+
+	ref, err := vault.PrimaryRef()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nv, err := vault.CreateVault(ref, srv.URL, "dev-mcp", []byte("synthetic-passphrase"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.SaveSessionFor(ref, nv.VK); err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.UpdateVault(ref, nv.VK, func(d *vault.VaultData) error {
+		d.Sync.Registered = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, acct, err := vault.OpenAccount(ref, nv.VK)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st, ct := sdk.NewInMemoryTransports()
+	ss, err := mcp.New(mcp.Deps{Version: "9.9.9"}).Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := sdk.NewClient(&sdk.Implementation{Name: "test"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	res, err := cs.CallTool(ctx, &sdk.CallToolParams{
+		Name:      "request_secret",
+		Arguments: map[string]any{"name": "openai", "description": "API key"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		raw, _ := json.Marshal(res)
+		t.Fatalf("unexpected tool error: %s", raw)
+	}
+	raw, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out mcp.Output
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Fields) != 1 || out.Fields[0] != store.DefaultField {
+		t.Fatalf("out.Fields = %v, want [%s]", out.Fields, store.DefaultField)
+	}
+	meta, err := vault.OpenRequestMeta(acct.Keys.RK, acct.ID, out.RequestID, createdMetaCT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(meta.Fields) != 1 || meta.Fields[0] != store.DefaultField {
+		t.Fatalf("sealed meta.Fields = %v, want [%s]", meta.Fields, store.DefaultField)
 	}
 }
 

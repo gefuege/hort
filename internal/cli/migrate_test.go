@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gefuege/hort/internal/store"
 	"github.com/gefuege/hort/internal/vault"
 )
 
@@ -105,5 +106,63 @@ func TestMigrateThenEverydayCommands(t *testing.T) {
 
 	if _, err := capture(t, &os.Stderr, CmdMigrate); !errors.Is(err, vault.ErrAlreadyMigrated) {
 		t.Fatalf("rerun: %v", err)
+	}
+}
+
+func TestCmdMigrateFields(t *testing.T) {
+	home := t.TempDir()
+	use(t, home)
+	t.Setenv("HORT_PASSPHRASE", "synthetic-migrate-fields-passphrase")
+	ref := primary(t)
+	nv, err := vault.CreateVault(ref, "https://127.0.0.1:9", "dev", []byte("synthetic-migrate-fields-passphrase"))
+	must(t, err)
+	must(t, vault.SaveSessionFor(ref, nv.VK))
+
+	// Seed one legacy "" entry and one collision ("legacy-secret" + "explicit-secret").
+	must(t, vault.UpdateVault(ref, nv.VK, func(data *vault.VaultData) error {
+		for _, r := range []struct{ name, field, key, val string }{
+			{"alpha", "", "*:*", "alpha-secret-value"},
+			{"beta", "", "*:*", "beta-legacy-secret"},
+			{"beta", "default", "*:*", "beta-explicit-secret"},
+		} {
+			rev, err := vault.NewRevision("set", r.key, r.val)
+			if err != nil {
+				return err
+			}
+			rev.Field = r.field
+			data.Append(r.name, rev)
+		}
+		return nil
+	}))
+
+	stderr, err := capture(t, &os.Stderr, CmdMigrateFields)
+	if err != nil {
+		t.Fatalf("CmdMigrateFields: %v\n%s", err, stderr)
+	}
+	for _, want := range []string{"Migrated 1", "Skipped 1", "beta (*:*)"} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr lacks %q:\n%s", want, stderr)
+		}
+	}
+	for _, secret := range []string{"alpha-secret-value", "beta-legacy-secret", "beta-explicit-secret"} {
+		if strings.Contains(stderr, secret) {
+			t.Fatalf("stderr leaked secret value %q:\n%s", secret, stderr)
+		}
+	}
+
+	s := store.New(ref, nv.VK)
+	if got, err := s.GetSecret("alpha", store.DefaultField, "", ""); err != nil || got != "alpha-secret-value" {
+		t.Fatalf("alpha default = %q, %v", got, err)
+	}
+	if got, err := s.GetSecret("beta", store.DefaultField, "", ""); err != nil || got != "beta-explicit-secret" {
+		t.Fatalf("beta default = %q, %v", got, err)
+	}
+
+	stderr2, err := capture(t, &os.Stderr, CmdMigrateFields)
+	if err != nil {
+		t.Fatalf("second CmdMigrateFields: %v\n%s", err, stderr2)
+	}
+	if !strings.Contains(stderr2, "Migrated 0") {
+		t.Fatalf("second run stderr: %s", stderr2)
 	}
 }

@@ -9,8 +9,19 @@ import (
 	"github.com/gefuege/hort/internal/vault"
 )
 
+// DefaultField is the explicit field name used when no field is specified.
+const DefaultField = "default"
+
+func normalizeField(field string) string {
+	if field == "" {
+		return DefaultField
+	}
+	return field
+}
+
 // EntryInfo is the metadata of an entry (contract §4). Fields lists the named
-// fields; the default field appears in Variants with Field "".
+// fields; new writes use DefaultField ("default"), while unmigrated legacy
+// values may still appear in Variants with Field "".
 type EntryInfo struct {
 	Name        string        `json:"name"`
 	Description string        `json:"description"`
@@ -42,10 +53,17 @@ func (s *Store) GetSecret(name, field, env, context string) (string, error) {
 		return "", err
 	}
 	_, entry, _ := data.Entry(name)
-	if v, ok := entry.Resolve(field, env, context); ok {
+	norm := normalizeField(field)
+	if v, ok := entry.Resolve(norm, env, context); ok {
 		return v, nil
 	}
-	return "", fmt.Errorf("%q not found (field=%q, env=%q, context=%q)", name, field, env, context)
+	// Fall back to legacy unnamed field ("") for unmigrated entries.
+	if field == "" {
+		if v, ok := entry.Resolve("", env, context); ok {
+			return v, nil
+		}
+	}
+	return "", fmt.Errorf("%q not found (field=%q, env=%q, context=%q)", name, norm, env, context)
 }
 
 // validated checks the new revisions of one write. A failure points at
@@ -98,6 +116,7 @@ func describeIfChanged(entry vault.Entry, description string) ([]vault.Revision,
 }
 
 func (s *Store) SetSecret(name, field, value, env, context, description string) error {
+	field = normalizeField(field)
 	data, err := s.load()
 	if err != nil {
 		return err
@@ -138,7 +157,7 @@ func (s *Store) SaveShared(name, description string, fields []vault.SharedField)
 		}
 		revisions := []vault.Revision{}
 		for _, f := range fields {
-			revision, err := newSet(entry, f.Field, f.Value, "", "")
+			revision, err := newSet(entry, normalizeField(f.Field), f.Value, "", "")
 			if err != nil {
 				return err
 			}
@@ -188,8 +207,11 @@ func (s *Store) Describe(name string) (EntryInfo, error) {
 // none of the three is given. Legacy names and keys can always be deleted.
 func (s *Store) Delete(name, field, env, context string) error {
 	op, key := "delete", vault.MakeLookupKey(env, context)
+	rawField := field
 	if field == "" && env == "" && context == "" {
 		op, key = "delete-entry", ""
+	} else {
+		field = normalizeField(field)
 	}
 	return vault.UpdateVault(s.ref, s.key, func(data *vault.VaultData) error {
 		spelling, entry, ok := data.Entry(name)
@@ -200,7 +222,16 @@ func (s *Store) Delete(name, field, env, context string) error {
 		k := entry.Spelling(vault.ValueKey{Field: field, Key: key})
 		if op == "delete" {
 			if _, ok := values[k]; !ok {
-				return fmt.Errorf("entry %q has no value for field=%q, env=%q, context=%q", spelling, field, env, context)
+				if rawField == "" {
+					legacyKey := entry.Spelling(vault.ValueKey{Field: "", Key: key})
+					if _, legacyOK := values[legacyKey]; legacyOK {
+						k = legacyKey
+						ok = true
+					}
+				}
+				if !ok {
+					return fmt.Errorf("entry %q has no value for field=%q, env=%q, context=%q", spelling, field, env, context)
+				}
 			}
 		}
 		revision, err := vault.NewRevision(op, k.Key, "")
@@ -214,6 +245,74 @@ func (s *Store) Delete(name, field, env, context string) error {
 		data.Append(spelling, revision)
 		return nil
 	})
+}
+
+// MigrateDefaultFields moves active values stored under the legacy unnamed
+// field ("") to DefaultField ("default"). If a value whose field folds to
+// "default" already exists on the same (name, key), that value is skipped and
+// recorded as "name (key)" in skipped without overwriting.
+func (s *Store) MigrateDefaultFields() (migrated int, skipped []string, err error) {
+	err = vault.UpdateVault(s.ref, s.key, func(data *vault.VaultData) error {
+		entries := data.Entries()
+		names := make([]string, 0, len(entries))
+		for name, entry := range entries {
+			if _, _, visible := entry.Current(); visible {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+
+		for _, name := range names {
+			entry := entries[name]
+			values, _, _ := entry.Current()
+			var legacy []vault.ValueKey
+			for vk := range values {
+				if vk.Field == "" {
+					legacy = append(legacy, vk)
+				}
+			}
+			sort.Slice(legacy, func(i, j int) bool {
+				return legacy[i].Key < legacy[j].Key
+			})
+			for _, vk := range legacy {
+				if hasDefaultField(values, vk.Key) {
+					skipped = append(skipped, fmt.Sprintf("%s (%s)", name, vk.Key))
+					continue
+				}
+				setKey := entry.Spelling(vault.ValueKey{Field: DefaultField, Key: vk.Key})
+				setRev, err := vault.NewRevision("set", setKey.Key, values[vk])
+				if err != nil {
+					return err
+				}
+				setRev.Field = setKey.Field
+
+				delRev, err := vault.NewRevision("delete", vk.Key, "")
+				if err != nil {
+					return err
+				}
+				delRev.Field = ""
+
+				data.Append(name, setRev)
+				data.Append(name, delRev)
+				migrated++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	return migrated, skipped, nil
+}
+
+func hasDefaultField(values map[vault.ValueKey]string, key vault.LookupKey) bool {
+	foldedKey := vault.FoldKey(key)
+	for vk := range values {
+		if vault.FoldKey(vk.Field) == DefaultField && vault.FoldKey(vk.Key) == foldedKey {
+			return true
+		}
+	}
+	return false
 }
 
 // HistoryRevision is a revision with its lookup key split into env and context.

@@ -43,6 +43,7 @@ MANAGE:
                                          installed with (Homebrew, npm, Scoop); needs no vault
   hort migrate                           Convert a v3 vault (Hort 0.4.x) into a v4 vault once;
                                          read 'hort migrate --help' first
+  hort migrate-fields                    Move legacy unnamed values into the 'default' field
 
 SYNC AND DEVICES:
   hort sync [--json] [--invite <code>]   Sync with the server now, without a time limit. The
@@ -107,7 +108,7 @@ KEYS:
 
 NAMES, FIELDS, ENVIRONMENTS AND CONTEXTS:
   An entry (name) holds values. A value belongs to a field, an environment and
-  a context. Without <field> a command uses the default field.
+  a context. Without <field> a command uses the 'default' field.
   Names, fields, environments and contexts ignore letter case: API-Key and
   api-key are the same entry. A secret keeps the spelling it was first
   written with.
@@ -125,7 +126,7 @@ NAMES, FIELDS, ENVIRONMENTS AND CONTEXTS:
   Each value is keyed by field and env:context. The baseline is *:*. Within the
   field you ask for, reads fall back:
     env+context → env+* → *+*
-  A missing field never falls back to the default field.
+  A missing field never falls back to the 'default' field.
 
   Example:
     hort set tenant-id --value "default-123"
@@ -179,7 +180,7 @@ chat. It takes name, description, and optionally fields, env and context, and
 returns only name and status: stored, pending, declined, expired or conflict.
 fields lists up to 16 fields of one secret, for example api-key and
 api-secret; the user enters all of them on one page, and the status is stored
-only once all are stored. Without fields the request is for the default field.
+only once all are stored. Without fields the request is for the 'default' field.
 Read the value afterwards with 'hort get'. There is no tool that reads values
 or lists secrets.
 
