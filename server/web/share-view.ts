@@ -68,14 +68,14 @@ export async function deleteShared(call: Send, shareId: string, token: Uint8Arra
 }
 
 // Saves the shared fields as default values (any env and context) plus the
-// description under `name`. An existing secret of that name, in any letter
-// case, is refused;
-// nothing is overwritten or merged.
+// description under `name`. Empty field names from older Hort links normalize
+// to "default". An existing secret of that name, in any letter case, is
+// refused; nothing is overwritten or merged.
 export async function saveShared(host: Pick<Host, "api" | "ok">, u: Unlocked, name: string, s: SharedSecret): Promise<void> {
   const v = await pull(host, u);
   const existing = entryOf(v.entries, name);
   if (current(existing.revisions).visible) throw new Error(`Your vault has a secret named ${existing.name} already. Pick another name.`);
-  const changes: Change[] = s.fields.map((f) => ({ op: "set", field: f.field, key: lookupKey("", ""), value: f.value }));
+  const changes: Change[] = s.fields.map((f) => ({ op: "set", field: f.field || "default", key: lookupKey("", ""), value: f.value }));
   if (s.description !== "") changes.push({ op: "describe", field: "", key: "", value: s.description });
   await write(host, u, name, changes);
 }
@@ -109,8 +109,20 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
   const form = h(
     "form",
     notALogin,
-    h("div", { class: "f" }, h("label", { htmlFor: input.id }, "Your name"), input, h("p", { class: "hint" }, "Five wrong names destroy the link.")),
+    h("div", { class: "f" }, h("label", { htmlFor: input.id }, "Your name"), input, h("p", { class: "hint" }, "Five wrong names permanently destroy the link.")),
     h("div", { class: "row-actions" }, openButton),
+  );
+  const gateTrust = h(
+    "div",
+    { class: "trust-box" },
+    h("p", {}, h("strong", {}, "🔒 Why this is safe")),
+    h(
+      "ul",
+      {},
+      h("li", {}, "Encrypted in your browser before leaving your device."),
+      h("li", {}, "Key lives only in the ", h("code", {}, "#fragment"), " + your name so the server sees ciphertext only."),
+      h("li", {}, "One-time link closes after use or expiry."),
+    ),
   );
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -137,7 +149,16 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
       openButton.disabled = false;
     }
   });
-  body.append(h("section", { class: "block lead" }, h("h3", {}, "> a shared secret"), h("p", { class: "ink" }, "Someone shared a secret with you. Who are you?"), form));
+  body.append(
+    h(
+      "section",
+      { class: "block lead" },
+      h("h3", {}, "> encrypted credential link"),
+      h("p", { class: "ink" }, "Someone sent you a one-time Hort link — either to share credentials with you or to ask you for them. Enter the name the sender told you to unlock it."),
+      form,
+      gateTrust,
+    ),
+  );
   input.focus();
 
   function copyButton(label: string, value: () => string, what: string): HTMLButtonElement {
@@ -154,8 +175,8 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
   }
 
   // Deletes the link for everyone after a confirm; `done` ends the page.
-  function removeButton(label: string, token: Uint8Array, done: (deleted: boolean) => void): HTMLButtonElement {
-    const remove = h("button", { class: "tbtn danger", type: "button" }, label);
+  function removeButton(label: string, token: Uint8Array, done: (deleted: boolean) => void, cls = "tbtn danger"): HTMLButtonElement {
+    const remove = h("button", { class: cls, type: "button" }, label);
     remove.addEventListener("click", async () => {
       if (!confirm("Delete for everyone?")) return;
       remove.disabled = true;
@@ -170,65 +191,142 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
     return remove;
   }
 
-  // A request: the values as masked, editable inputs, sent back once.
+  // A request: masked inputs with explicit show/hide toggle, sent back once.
   function requestView(s: SharedSecret, keys: ShareKeys): void {
+    const fieldInputs = s.fields.map((f, i) => {
+      const labelText = f.field || "default";
+      const prefilled = f.value !== "";
+      const multiline = f.value.includes("\n");
+      const idAttr = `f-answer-${i}`;
+      const showBtn = h("button", { class: "tbtn", type: "button", "aria-pressed": "false" }, "show");
+      let shown = false;
+
+      let getValue: () => string;
+      let clearValue: () => void;
+      let wrapChildren: Child[];
+
+      if (multiline) {
+        const mask = h("span", { class: "muted" }, "•••••••• (multi-line)");
+        const area = h("textarea", { id: idAttr, rows: Math.min(10, Math.max(3, f.value.split("\n").length)), value: f.value, placeholder: "empty", autocomplete: "off", hidden: true, ...notALogin });
+        area.spellcheck = false;
+        showBtn.addEventListener("click", () => {
+          shown = !shown;
+          mask.hidden = shown;
+          area.hidden = !shown;
+          showBtn.textContent = shown ? "hide" : "show";
+          showBtn.setAttribute("aria-pressed", String(shown));
+          if (shown) area.focus();
+        });
+        getValue = () => area.value;
+        clearValue = () => {
+          area.value = "";
+        };
+        wrapChildren = [mask, area, showBtn];
+      } else {
+        const fieldInput = h("input", { id: idAttr, type: "password", value: f.value, placeholder: "empty", autocomplete: "off", spellcheck: false, autocapitalize: "off", ...notALogin });
+        showBtn.addEventListener("click", () => {
+          shown = !shown;
+          fieldInput.type = shown ? "text" : "password";
+          showBtn.textContent = shown ? "hide" : "show";
+          showBtn.setAttribute("aria-pressed", String(shown));
+        });
+        getValue = () => fieldInput.value;
+        clearValue = () => {
+          fieldInput.value = "";
+        };
+        wrapChildren = [fieldInput, showBtn];
+      }
+
+      const card = h(
+        "div",
+        { class: "field-card" },
+        h(
+          "div",
+          { class: "fc-head" },
+          h("label", { htmlFor: idAttr }, labelText),
+          h("span", { class: `fc-badge ${prefilled ? "prefilled" : "missing"}` }, prefilled ? "pre-filled — please check" : "missing — please enter"),
+        ),
+        h("div", { class: "fc-input-wrap" }, ...wrapChildren),
+      );
+
+      return { card, getValue, clearValue };
+    });
+
     const finish = (title: string, text: string) => {
+      for (const fi of fieldInputs) fi.clearValue();
       keys.token.fill(0);
       s.fields = [];
       end(title, text);
     };
-    const facts = h("dl", { class: "facts" }, h("dt", {}, "Name"), h("dd", {}, h("code", {}, s.name)));
-    if (s.description !== "") facts.append(h("dt", {}, "Description"), h("dd", {}, s.description));
-    const cells = s.fields.map((f, i) => {
-      const cell = h("textarea", { id: `f-answer-${i}`, class: "cell", rows: Math.max(1, f.value.split("\n").length), value: f.value, placeholder: "empty", autocomplete: "off", ...notALogin });
-      cell.spellcheck = false;
-      return cell;
-    });
-    const sendButton = h("button", { class: "tbtn tbtn-primary tbtn-big", type: "submit" }, h("kbd", {}, "⏎"), "send");
+
+    const facts = h("dl", { class: "facts" }, h("dt", {}, "Secret"), h("dd", {}, h("code", {}, s.name)));
+    if (s.description !== "") facts.append(h("dt", {}, "Purpose"), h("dd", {}, s.description));
+
+    const guide = h(
+      "div",
+      { class: "guide-box" },
+      h("p", {}, h("strong", {}, "What to do: "), "enter missing values or check pre-filled ones, then click Send encrypted. The link closes immediately; the sender reviews your entry before saving it."),
+    );
+
+    const sendButton = h("button", { class: "tbtn tbtn-primary tbtn-big", type: "submit" }, h("kbd", {}, "⏎"), "Send encrypted");
+    const remove = removeButton("Decline & delete link", keys.token, (deleted) => (deleted ? finish("> deleted", DECLINED) : finish("> link closed", GONE)));
     const form = h(
       "form",
       notALogin,
-      ...s.fields.map((f, i) => h("div", { class: "f masked" }, h("label", { htmlFor: cells[i].id }, f.field || "default"), cells[i])),
-      h("p", { class: "hint" }, "Values stay hidden until you click into them."),
-      h("div", { class: "row-actions" }, sendButton),
+      ...fieldInputs.map((fi) => fi.card),
+      h("div", { class: "row-actions" }, sendButton, remove),
     );
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      sendButton.disabled = true;
+      sendButton.disabled = remove.disabled = true;
       say("Sending …");
       try {
-        const answer = { name: s.name, description: s.description, fields: s.fields.map((f, i) => ({ field: f.field, value: cells[i].value })) };
+        const answer = { name: s.name, description: s.description, fields: s.fields.map((f, i) => ({ field: f.field, value: fieldInputs[i].getValue() })) };
         if (await answerShared(send, id, keys, answer)) finish("> sent", SENT);
         else finish("> link closed", GONE);
         say("");
       } catch (err) {
         say(messageOf(err), "error");
-        sendButton.disabled = false;
+        sendButton.disabled = remove.disabled = false;
       }
     });
-    const remove = removeButton("decline, delete the link", keys.token, (deleted) => (deleted ? finish("> deleted", DECLINED) : finish("> link closed", GONE)));
-    body.replaceChildren(
+
+    const trust = h(
+      "div",
+      { class: "trust-box" },
+      h("p", {}, "🔒 Values are encrypted in your browser before leaving your device. The server never sees plaintext."),
       h(
-        "section",
-        { class: "block lead" },
-        h("h3", {}, "> values asked of you"),
-        facts,
-        h("p", { class: "ink" }, "Fill in or correct the values and send them once. The sender checks them before using them."),
-        form,
+        "details",
+        { class: "trust-details" },
+        h("summary", {}, "Technical details"),
+        h("p", {}, "AES-256-GCM + Argon2id + URL ", h("code", {}, "#fragment"), " key. Your name and the URL fragment derive the encryption key locally; only ciphertext is sent."),
       ),
-      h("section", { class: "block" }, h("div", { class: "row-actions" }, remove)),
+    );
+
+    body.replaceChildren(
+      h("section", { class: "block lead" }, h("h3", {}, "> credentials requested from you"), facts, guide, form, trust),
     );
   }
 
   function secretView(s: SharedSecret, token: Uint8Array): void {
+    const timers: number[] = [];
     const finish = (title: string, text: string) => {
+      for (const t of timers) window.clearTimeout(t);
       token.fill(0);
       s.fields = [];
       end(title, text);
     };
-    const facts = h("dl", { class: "facts" }, h("dt", {}, "Name"), h("dd", {}, h("code", {}, s.name)));
+    const facts = h("dl", { class: "facts" }, h("dt", {}, "Secret"), h("dd", {}, h("code", {}, s.name)));
     if (s.description !== "") facts.append(h("dt", {}, "Description"), h("dd", {}, s.description));
-    for (const f of s.fields) {
+
+    const guide = h(
+      "div",
+      { class: "guide-box" },
+      h("p", {}, h("strong", {}, "What to do: "), "Copy these values into your password manager or app, then delete the link below so nobody else can open it."),
+    );
+
+    const cards = s.fields.map((f) => {
+      const label = f.field || "default";
       const value = h("span", { class: "muted" }, "••••••••");
       let timer: number | undefined;
       const hide = () => {
@@ -236,37 +334,50 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
         value.className = "muted";
         value.textContent = "••••••••";
         show.textContent = "show";
+        show.setAttribute("aria-pressed", "false");
       };
-      const show = h("button", { class: "tbtn", type: "button" }, "show");
+      const show = h("button", { class: "tbtn", type: "button", "aria-pressed": "false" }, "show");
       show.addEventListener("click", () => {
         if (show.textContent === "hide") return hide();
         value.className = "c-val";
         value.textContent = f.value === "" ? "(empty)" : f.value;
         show.textContent = "hide";
+        show.setAttribute("aria-pressed", "true");
         timer = window.setTimeout(hide, REVEAL_S * 1000);
+        timers.push(timer);
       });
-      const label = f.field || "default";
-      facts.append(h("dt", { class: "raw" }, label), h("dd", {}, value, " ", show, copyButton("copy", () => f.value, label)));
-    }
+      return h(
+        "div",
+        { class: "field-card" },
+        h("div", { class: "fc-head" }, h("span", { class: "fc-name" }, label)),
+        h("div", { class: "fc-input-wrap" }, value, show, copyButton("copy", () => f.value, label)),
+      );
+    });
+
+    const remove = removeButton("I have them — delete link", token, (deleted) => (deleted ? finish("> deleted", DELETED) : finish("> link closed", GONE)), "tbtn tbtn-primary tbtn-big");
 
     const command = `hort take '${formatShareLink(location.origin, id, linkKey!)}'`;
-    const keep = h(
-      "section",
-      { class: "block" },
-      h("h3", {}, "> keep it"),
-      h("p", { class: "ink" }, "Take it into your vault with the Hort CLI:"),
+    const cliDetails = h(
+      "details",
+      { class: "cli-details" },
+      h("summary", {}, "Using Hort CLI?"),
+      h("p", {}, "Take it directly into your vault with the Hort CLI:"),
       h("div", { class: "prompt static" }, h("span", { class: "ps1" }, "$ ", h("span", { class: "cmd" }, command))),
       h("div", { class: "row-actions" }, copyButton("copy command", () => command, "the command")),
-      h("p", {}, "No Hort yet? ", h("code", {}, "npm install -g @s16e/hort && hort init"), " installs it."),
+      h("p", { class: "hint" }, "No Hort yet? ", h("code", {}, "npm install -g @s16e/hort && hort init"), " installs it."),
     );
 
-    const remove = removeButton("I have it, delete the link", token, (deleted) => (deleted ? finish("> deleted", DELETED) : finish("> link closed", GONE)));
+    const trust = h(
+      "div",
+      { class: "trust-box" },
+      h("p", {}, "🔒 Decrypted locally in your browser from the URL ", h("code", {}, "#fragment"), " and your name. Deleting the link permanently removes it from the server."),
+    );
 
     const u = host.unlocked();
     let save: HTMLElement | null = null;
     if (u) {
       const name = h("input", { id: "f-save-name", autocomplete: "off", spellcheck: false, value: s.name, ...notALogin });
-      const saveButton = h("button", { class: "tbtn tbtn-primary", type: "submit" }, "save to my vault");
+      const saveButton = h("button", { class: "tbtn", type: "submit" }, "Save to my vault");
       save = h(
         "form",
         notALogin,
@@ -297,13 +408,24 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
           say("");
         } catch (err) {
           form.remove();
-          say(`${saved} The link was not deleted (${messageOf(err)}); delete it below, or it stays open until it expires.`, "error");
+          say(`${saved} The link was not deleted (${messageOf(err)}); delete it above, or it stays open until it expires.`, "error");
         }
       });
     }
 
-    body.replaceChildren(h("section", { class: "block lead" }, h("h3", {}, "> shared with you"), facts));
+    body.replaceChildren(
+      h(
+        "section",
+        { class: "block lead" },
+        h("h3", {}, "> credentials shared with you"),
+        facts,
+        guide,
+        ...cards,
+        h("div", { class: "row-actions" }, remove),
+        cliDetails,
+        trust,
+      ),
+    );
     if (save) body.append(h("section", { class: "block" }, h("h3", {}, "> save to my vault"), save));
-    body.append(keep, h("section", { class: "block" }, h("div", { class: "row-actions" }, remove)));
   }
 }
