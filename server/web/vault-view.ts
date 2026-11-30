@@ -2,8 +2,8 @@
 // visit pulls every revision from cursor 0, later visits in the same tab pull
 // deltas. Revisions are decrypted and reduced in memory only. Every write goes
 // through validateWrite and the Append rule against the in-memory entry, then
-// POST /revisions. Values reach the DOM only once an entry's editor or "Show" is
-// opened; the editor grid keeps them masked until "Show values".
+// POST /revisions. Values reach the DOM only once a field's "show" is clicked or
+// edited; inherited fields stay masked until shown.
 import { b64Decode, b64Encode, b64urlDecode, b64urlEncode } from "../src/wire";
 import { formatTime } from "./format-time";
 import { notALogin } from "./not-a-login";
@@ -26,6 +26,9 @@ import {
 type Child = Node | string | null | false | undefined;
 export type Unlocked = { accountId: Uint8Array; keys: AccountKeys };
 type Api = Pick<Host, "api" | "ok">;
+
+const FIELD_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const CONTROL_OR_SPACE = /[\s\p{Cc}]/u;
 
 // What the page needs from the app shell, which owns the unlocked vault.
 export type Host = {
@@ -292,26 +295,45 @@ export async function copy(value: string, cleared: (done: boolean) => void): Pro
 }
 
 // ---------------------------------------------------------------------------
-// Rows: one per value, sorted by entry name, then field, env and context. An
-// entry without a value gets one row with value null. A row matches when every
-// filter term is in the entry's name or description or in that value's field
-// ("default" when empty), env or context. `first` marks the first shown row of
-// its entry, which alone carries name and description.
+// Rows: 1 row per visible secret, sorted by entry name. Legacy field "" is
+// normalized to "default" in display. A secret matches when every filter term
+// appears in its name, description, field names or scopes.
 
-export type Row = { id: string; name: string; description: string; first: boolean; field: string; key: string; env: string; context: string; value: string | null; prefix: number; kind: "single" | "parent" | "child"; guide: string; again: boolean; fields: number };
+export type Row = {
+  id: string;
+  name: string;
+  description: string;
+  fields: string[];
+  scopes: string[];
+  values: number;
+  prefix: number;
+};
 
 const part = (s: string) => (s === "*" ? "" : s);
-const splitKey = (key: string) => {
+export const splitKey = (key: string) => {
   const colon = key.indexOf(":");
   return colon < 0 ? { env: part(key), context: "" } : { env: part(key.slice(0, colon)), context: part(key.slice(colon + 1)) };
 };
 const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const fieldOrder = (a: string, b: string) => (foldKey(a) === "default" ? -1 : foldKey(b) === "default" ? 1 : order(a, b));
+const scopeOrder = (a: string, b: string) => (a === "*:*" ? -1 : b === "*:*" ? 1 : order(a, b));
+
 // The list without names that fold alike (foldKey), each in its first spelling.
 const uniqueFold = (list: string[]) => {
   const seen = new Map<string, string>();
   for (const x of list) if (!seen.has(foldKey(x))) seen.set(foldKey(x), x);
   return [...seen.values()];
 };
+
+// The env/context cell: "prod · tenant-a"; a context alone keeps the empty env visible as " · tenant-a".
+export const envContext = (r: { env: string; context: string }) => (r.context ? `${r.env} · ${r.context}` : r.env);
+
+const scopeLabel = (key: string, baseText = "base") => {
+  if (key === "*:*") return baseText;
+  return envContext(splitKey(key)).trimStart();
+};
+
+const validScopePart = (p: string) => p === "" || (!p.includes("*") && !p.includes(":") && !CONTROL_OR_SPACE.test(p));
 
 export function rows(stored: Map<string, Revision[]>, filter: string): { rows: Row[]; secrets: number; values: number } {
   const terms = filter.toLowerCase().split(/\s+/).filter(Boolean);
@@ -323,33 +345,18 @@ export function rows(stored: Map<string, Revision[]>, filter: string): { rows: R
     const cur = current(grouped.get(name)!);
     if (!cur.visible) continue;
     secrets++;
-    const variants = [...cur.values.values()].sort((a, b) => order(a.field, b.field) || order(a.key, b.key));
+    const variants = [...cur.values.values()];
     values += variants.length;
-    const tree = variants.some((x) => x.field !== "");
-    const hits: Array<{ x: { field: string; key: string; value: string | null }; env: string; context: string }> = [];
-    for (const x of variants.length ? variants : [{ field: "", key: "", value: null }]) {
-      const { env, context } = splitKey(x.key);
-      const hay = [name, cur.description, x.value === null ? "" : x.field || "default", env, context].join(" ").toLowerCase();
-      if (terms.every((t) => hay.includes(t))) hits.push({ x, env, context });
-    }
-    if (!hits.length) continue;
-    const row = (x: { field: string; key: string; value: string | null }, env: string, context: string, first: boolean, rest: Partial<Row>): Row => ({
-      id: JSON.stringify([name, x.field, x.key]), name, description: cur.description, first, field: x.field, key: x.key, env, context, value: x.value, prefix: 0, kind: "single", guide: "", again: false, fields: 0, ...rest,
-    });
-    if (tree) {
-      out.push(row({ field: "", key: "", value: null }, "", "", true, { id: JSON.stringify([name, null]), kind: "parent", fields: new Set(hits.map((h) => h.x.field)).size }));
-    }
-    hits.forEach(({ x, env, context }, i) => {
-      out.push(
-        tree
-          ? row(x, env, context, false, { kind: "child", guide: i === hits.length - 1 ? "└─ " : "├─ ", again: i > 0 && hits[i - 1].x.field === x.field })
-          : row(x, env, context, i === 0, {}),
-      );
-    });
+    const fields = uniqueFold(variants.map((x) => x.field || "default")).sort(fieldOrder);
+    const scopes = uniqueFold(variants.map((x) => x.key)).sort(scopeOrder);
+    const scopeText = scopes.map((k) => scopeLabel(k)).join(" ");
+    const hay = [name, cur.description, ...fields, scopeText].join(" ").toLowerCase();
+    if (!terms.every((t) => hay.includes(t))) continue;
+    out.push({ id: foldKey(name), name, description: cur.description, fields, scopes, values: variants.length, prefix: 0 });
   }
   let before = "";
   for (const r of out) {
-    if (r.name !== before) r.prefix = sharedPrefix(before, r.name);
+    r.prefix = sharedPrefix(before, r.name);
     before = r.name;
   }
   return { rows: out, secrets, values };
@@ -363,11 +370,10 @@ export function sharedPrefix(above: string, name: string): number {
   return cut < name.length ? cut : 0;
 }
 
-export const rowLabel = (r: Pick<Row, "name" | "field" | "env" | "context">) =>
-  [r.name, r.field].filter(Boolean).join(" ") + (r.env ? ` · env ${r.env}` : "") + (r.context ? ` · context ${r.context}` : "");
-
-// The env/context cell: "prod · tenant-a"; a context alone keeps the empty env visible as "· tenant-a".
-export const envContext = (r: Pick<Row, "env" | "context">) => (r.context ? `${r.env} · ${r.context}` : r.env);
+export const rowLabel = (r: Pick<Row, "name" | "fields" | "scopes">) => {
+  const scopes = r.scopes.map((k) => scopeLabel(k));
+  return [r.name, r.fields.join(", "), scopes.join(", ")].filter(Boolean).join(" · ");
+};
 
 // A name as text with a line-break opportunity after each ".", "-" and "_".
 const breakable = (s: string): Array<string | HTMLElement> =>
@@ -384,17 +390,112 @@ function nameNodes(name: string, prefix: number): Array<string | HTMLElement> {
 // Keyboard: what a key does where the focus is. "list" is the console outside
 // any input; "button" is an action button in it, which handles Enter itself.
 
-export type Command = "filter" | "down" | "up" | "show" | "copy" | "edit" | "share" | "delete" | "new" | "refresh" | "close" | "yes" | "all" | "no" | "first";
+export type Command = "filter" | "down" | "up" | "show" | "copy" | "edit" | "share" | "delete" | "new" | "ask" | "refresh" | "close" | "yes" | "no" | "first";
 export type Focus = "filter" | "editor" | "list" | "button";
-const LIST_KEYS: Record<string, Command> = { "/": "filter", ArrowDown: "down", ArrowUp: "up", Enter: "show", c: "copy", e: "edit", s: "share", d: "delete", n: "new", r: "refresh" };
+const LIST_KEYS: Record<string, Command> = {
+  "/": "filter",
+  ArrowDown: "down",
+  ArrowUp: "up",
+  Enter: "show",
+  c: "copy",
+  e: "edit",
+  s: "share",
+  d: "delete",
+  n: "new",
+  a: "ask",
+  r: "refresh",
+};
 
 export function command(key: string, focus: Focus, confirming: boolean): Command | null {
   if (key === "Escape") return "close";
   if (focus === "filter") return key === "ArrowDown" || key === "Enter" ? "first" : null;
   if (focus === "editor") return null;
-  if (confirming) return key === "y" ? "yes" : key === "a" ? "all" : key === "n" ? "no" : null;
+  if (confirming) return key === "y" ? "yes" : key === "n" ? "no" : null;
   if (focus === "button" && key === "Enter") return null;
   return LIST_KEYS[key] ?? null;
+}
+
+export type SavedCell = { field: string; key: string; value: string; legacyEmptyField: boolean };
+export const cellId = (f: string, k: string) => `${foldKey(f)}\0${foldKey(k)}`;
+
+export function savedCellsFromCurrent(cur: Current): Map<string, SavedCell> {
+  const nextSaved = new Map<string, SavedCell>();
+  // Collect named fields first so explicit "default" wins over legacy "" if both exist.
+  const entriesList = [...cur.values.values()].sort((a, b) => (a.field === "" ? 1 : b.field === "" ? -1 : 0));
+  for (const x of entriesList) {
+    const dispField = x.field === "" ? "default" : x.field;
+    const id = cellId(dispField, x.key);
+    if (!nextSaved.has(id)) {
+      nextSaved.set(id, { field: dispField, key: x.key, value: x.value, legacyEmptyField: x.field === "" });
+    }
+  }
+  return nextSaved;
+}
+
+export function resolveScopeField(
+  saved: Map<string, SavedCell>,
+  draft: Map<string, { field: string; key: string; value: string }>,
+  deleted: Set<string>,
+  field: string,
+  key: string,
+): { source: "base" | "ovr" | "inherited" | "unset"; value: string | null; from?: string } {
+  const getExplicit = (k: string): string | null => {
+    const id = cellId(field, k);
+    if (deleted.has(id)) return null;
+    const d = draft.get(id);
+    if (d) return d.value;
+    const s = saved.get(id);
+    return s ? s.value : null;
+  };
+  const exp = getExplicit(key);
+  if (key === "*:*") return exp !== null ? { source: "base", value: exp } : { source: "unset", value: null };
+  if (exp !== null) return { source: "ovr", value: exp };
+  const { env, context } = splitKey(key);
+  if (env && context) {
+    const envVal = getExplicit(lookupKey(env, ""));
+    if (envVal !== null) return { source: "inherited", value: envVal, from: env };
+  }
+  const baseVal = getExplicit("*:*");
+  if (baseVal !== null) return { source: "inherited", value: baseVal, from: "base" };
+  return { source: "unset", value: null };
+}
+
+export function buildEditorChanges(params: {
+  saved: Map<string, SavedCell>;
+  draft: Map<string, { field: string; key: string; value: string }>;
+  deleted: Set<string>;
+  savedDesc: string;
+  nextDesc: string;
+}): { changes: Change[]; logicalCount: number } {
+  const { saved, draft, deleted, savedDesc, nextDesc } = params;
+  const changes: Change[] = [];
+  let logicalCount = 0;
+
+  for (const id of deleted) {
+    const s = saved.get(id);
+    if (!s) continue;
+    changes.push({ op: "delete", field: s.legacyEmptyField ? "" : s.field, key: s.key, value: "" });
+    logicalCount++;
+  }
+
+  for (const [id, d] of draft) {
+    if (deleted.has(id)) continue;
+    const s = saved.get(id);
+    if (s && d.value === s.value) continue;
+    changes.push({ op: "set", field: d.field, key: d.key, value: d.value });
+    if (s?.legacyEmptyField) {
+      changes.push({ op: "delete", field: "", key: s.key, value: "" });
+    }
+    logicalCount++;
+  }
+
+  const trimmed = nextDesc.trim();
+  if (trimmed !== savedDesc) {
+    changes.push({ op: "describe", field: "", key: "", value: trimmed });
+    logicalCount++;
+  }
+
+  return { changes, logicalCount };
 }
 
 // ---------------------------------------------------------------------------
@@ -403,10 +504,23 @@ export function command(key: string, focus: Focus, confirming: boolean): Command
 // Editor input ids come from a counter, so each label points at its own input.
 let inputs = 0;
 
-// baseline: the description and the any/any row as typed, for a request from a new secret.
-type Grid = { el: HTMLElement; sync: () => void; dirty: () => boolean; baseline: () => { description: string; fields: SharedField[] } };
-// What the share panel shares or requests: a row of an entry, or a new secret's grid.
-type ShareSource = { name: string; description: string; env: string; context: string; fields: SharedField[] };
+type PanelState = {
+  kind: "edit" | "share" | "review" | "pending";
+  name: string | null;
+  sync?: () => void;
+  dirty?: () => boolean;
+  cleanup?: () => void;
+};
+
+type ShareSource = {
+  name: string;
+  description: string;
+  env: string;
+  context: string;
+  editableName?: boolean;
+  canShare: boolean;
+  revisions?: Revision[];
+};
 
 export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
   const { h, messageOf } = host;
@@ -446,29 +560,32 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
   if (!loaded) return;
   const v = loaded;
 
-  // State. `shown` rows hold values, but the DOM holds one only while it is revealed.
   let shown: Row[] = [];
+  let pendingOnly: string[] = [];
   let selected: string | null = null;
   let confirming: string | null = null;
-  // The one inline panel under an entry: the editor, the share panel or a review.
-  let editing: { name: string | null; el: HTMLElement; grid?: Grid } | null = null;
+  let panel: PanelState | null = null;
   let shares = new Map<string, OwnShare[]>();
-  const revealed = new Map<string, { deadline: number; timer: number; ttl?: HTMLElement }>();
   let deleting = false;
 
-  const filter = h("input", { id: "vault-filter", type: "search", placeholder: "filter by name, field, env, context …", autocomplete: "off", spellcheck: false, "aria-label": "Filter secrets" });
+  const filter = h("input", { id: "vault-filter", type: "search", placeholder: "filter by name, field, scope, note …", autocomplete: "off", spellcheck: false, "aria-label": "Filter secrets" });
   const refreshButton = h("button", { class: "tbtn", type: "button", title: "Refresh (r)" }, h("kbd", {}, "r"), h("span", { class: "lbl" }, "refresh"), h("span", { class: "ico", "aria-hidden": "true" }, "↻"));
   const newButton = h("button", { class: "tbtn tbtn-primary", type: "button", title: "New secret (n)" }, h("kbd", {}, "n"), h("span", { class: "lbl" }, "new"), h("span", { class: "ico", "aria-hidden": "true" }, "+ new"));
+  const askButton = h("button", { class: "tbtn", type: "button", title: "Request a new secret (a)" }, h("kbd", {}, "a"), h("span", { class: "lbl" }, "↗ ask"), h("span", { class: "ico", "aria-hidden": "true" }, "↗ ask"));
   const count = h("span", {});
-  const list = h("ul", { class: "v-list s-list", "aria-label": "Secrets" });
-  const statusLine = h("p", { class: "v-status status", role: "status", "aria-live": "polite" });
   const synced = h("span", {});
+  const bannerWrap = h("div", {});
+  const list = h("ul", { class: "secret-list", "aria-label": "Secrets" });
+  const detailPane = h("div", { class: "detail-pane" });
+  const splitLayout = h("div", { class: "split-layout" }, list, detailPane);
+  const statusLine = h("p", { class: "v-status status", role: "status", "aria-live": "polite" });
   const root = h(
     "div",
     { class: "console-view" },
-    h("div", { class: "prompt" }, h("label", { class: "ps1", htmlFor: filter.id }, "> ", h("span", { class: "cmd" }, "hort list")), filter, refreshButton, newButton),
+    h("div", { class: "prompt" }, h("label", { class: "ps1", htmlFor: filter.id }, "> ", h("span", { class: "cmd" }, "hort list")), filter, refreshButton, newButton, askButton),
     h("div", { class: "meta" }, count, synced),
-    h("div", { class: "s-grid" }, h("div", { class: "v-cols s-cols", "aria-hidden": "true" }, ...["name", "env / context", "description"].map((c) => h("span", {}, c))), list),
+    bannerWrap,
+    splitLayout,
     h(
       "div",
       { class: "foot" },
@@ -476,15 +593,26 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
       h(
         "div",
         { class: "hints", "aria-label": "Keyboard shortcuts" },
-        ...[["/", "filter"], ["↑ ↓", "select"], ["enter", "show"], ["c", "copy"], ["e", "edit"], ["s", "share"], ["d", "delete"], ["n", "new"], ["esc", "close"], ["g v·d·a", "switch"], ["?", "help"]].map(([k, what]) => h("span", {}, h("kbd", {}, k), what)),
+        ...[
+          ["/", "filter"],
+          ["↑ ↓", "select"],
+          ["enter", "open"],
+          ["c", "copy"],
+          ["s", "share"],
+          ["d", "delete"],
+          ["n", "new"],
+          ["a", "ask"],
+          ["r", "refresh"],
+          ["esc", "close"],
+          ["g v·d·a", "switch"],
+          ["?", "help"],
+        ].map(([k, what]) => h("span", {}, h("kbd", {}, k), what)),
       ),
     ),
   );
   const markSynced = () => (synced.textContent = `synced ${formatTime(Date.now())}`);
-  // Listeners on document stay active only while this console is on the page.
   const active = () => root.isConnected && live();
 
-  // One status line. A copy counts down to the clipboard clear.
   let countdown: number | undefined;
   const show = (text: string, kind?: "error" | "ok") => {
     statusLine.textContent = text;
@@ -495,7 +623,6 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     show(text, kind);
   };
 
-  // Share states degrade alone: when they do not load, the vault still works.
   const loadShares = async (): Promise<void> => {
     try {
       const got = await run(() => ownShares(host, u));
@@ -506,140 +633,236 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
   };
 
   const rowById = (id: string | null) => shown.find((r) => r.id === id);
-  const focusSelected = () => list.querySelector<HTMLElement>(".v-row.sel")?.focus();
+  const focusSelected = () => list.querySelector<HTMLElement>(".secret-row.sel")?.focus();
 
-  function draw(): void {
-    editing?.grid?.sync();
-    const result = rows(v.entries, filter.value);
-    shown = result.rows;
-    if (selected && !rowById(selected)) selected = null;
-    const matched = shown.filter((r) => r.first).length;
-    const values = shown.filter((r) => r.value !== null).length;
-    count.textContent =
-      result.secrets === 0 ? "" : filter.value.trim() ? `${matched} of ${result.secrets} secrets · ${values} of ${result.values} values` : `${result.secrets} secrets · ${result.values} values`;
-    if (v.skipped) count.textContent += ` · ${v.skipped} unreadable ${v.skipped === 1 ? "revision" : "revisions"} skipped`;
-    const items: HTMLElement[] = [];
-    if (editing && editing.name === null) items.push(editing.el);
-    if (result.secrets === 0 && !(editing && editing.name === null)) {
-      const add = h("button", { class: "tbtn tbtn-primary", type: "button", onclick: () => openEditor(null) }, "+ new secret");
-      items.push(h("li", { class: "empty" }, h("p", {}, "No secrets yet."), h("p", {}, "Press ", h("code", {}, "n"), " or ", add, " to add the first one, or run ", h("code", {}, "hort set NAME --value …"), " in a terminal.")));
-    } else if (result.secrets && !shown.length) {
-      items.push(h("li", { class: "empty" }, h("p", {}, `No secret matches “${filter.value.trim()}”.`), h("p", {}, h("code", {}, "esc"), " clears the filter.")));
+  const answeredShares = (): OwnShare[] => {
+    const nowS = Date.now() / 1000;
+    const out: OwnShare[] = [];
+    for (const group of shares.values()) {
+      for (const s of group) if (s.kind === "request" && s.state === "answered" && s.expiresAt > nowS) out.push(s);
     }
-    const tabbable = selected ?? shown[0]?.id;
-    shown.forEach((r, i) => {
-      items.push(rowEl(r, r.id === tabbable));
-      const last = shown[i + 1]?.name !== r.name;
-      if (last && editing?.name === r.name) items.push(editing.el);
-    });
-    // Requests for a name the vault does not hold yet, with their own line.
-    const terms = filter.value.trim().toLowerCase();
-    for (const [folded, list] of shares) {
-      if (current(entryOf(v.entries, list[0].name).revisions).visible || !list[0].name.toLowerCase().includes(terms)) continue;
-      const line = shareLine(list[0].name);
-      if (!line.length) continue;
-      items.push(h("li", { class: "v-row first" }, h("span", { class: "key" }, h("span", { class: "c-name", title: list[0].name }, ...breakable(list[0].name))), ...line));
-      if (editing?.name != null && foldKey(editing.name) === folded) items.push(editing.el);
-    }
-    // A panel for a name with no line shown (filtered out, or a request from a new secret) opens on top.
-    if (editing && !items.includes(editing.el)) items.unshift(editing.el);
-    list.replaceChildren(...items);
-  }
+    return out.sort((a, b) => order(a.name, b.name) || order(a.recipient, b.recipient));
+  };
 
-  // One row; `tabbable` is the row that Tab reaches (the selected or first one).
-  function rowEl(r: Row, tabbable: boolean): HTMLLIElement {
-    const rev = revealed.get(r.id);
-    const sel = r.id === selected;
-    const li = h("li", {
-      class: `v-row${r.kind === "child" ? " child" : r.first ? " first" : " cont"}${sel ? " sel" : ""}${rev ? " revealed" : ""}`,
-      tabIndex: tabbable ? 0 : -1,
-      "aria-label": rowLabel(r),
-    });
-    const any = (text = "·") => h("span", { class: "any" }, text);
-    li.append(
-      h(
-        "span",
-        { class: "key" },
-        r.kind === "child"
-          ? h("span", { class: `c-name sub${r.again ? " again" : ""}`, title: r.field || undefined }, h("span", { class: "guide" }, r.guide), ...(r.field ? breakable(r.field) : [h("span", { class: "any" }, "(default)")]))
-          : h("span", { class: "c-name", title: r.name }, ...nameNodes(r.name, r.prefix), r.kind === "parent" ? h("span", { class: "cnt" }, ` ${r.fields} ${r.fields === 1 ? "field" : "fields"}`) : null),
+  const activeSharesFor = (name: string): OwnShare[] => {
+    const nowS = Date.now() / 1000;
+    return (shares.get(foldKey(name)) ?? []).filter((s) => shareTag(s, nowS) !== null);
+  };
+
+  function drawBanner(): void {
+    const ready = answeredShares();
+    if (!ready.length) {
+      bannerWrap.replaceChildren();
+      return;
+    }
+    const items = h(
+      "span",
+      { class: "review-items" },
+      ...ready.map((s) =>
         h(
           "span",
-          { class: "c-env", title: envContext(r) || undefined },
-          r.value === null && r.kind === "single" ? h("span", { class: "none" }, "no value yet") : null,
-          r.env ? h("span", { class: "tag" }, r.env) : null,
-          r.context,
-          r.kind !== "parent" && r.value !== null && !r.env && !r.context ? any() : null,
+          {},
+          `${s.name} (${s.recipient}) `,
+          h("button", { class: "tlink", type: "button", onclick: () => openReview(s) }, "review →"),
         ),
       ),
     );
+    bannerWrap.replaceChildren(
+      h(
+        "div",
+        { class: "review-banner", role: "region", "aria-label": "Answers ready to review" },
+        h("span", {}, `● ${ready.length} ${ready.length === 1 ? "answer" : "answers"} ready to review`),
+        items,
+      ),
+    );
+  }
+
+  function drawDetailEmpty(): void {
+    detailPane.className = "detail-pane";
+    detailPane.replaceChildren(
+      h("div", { class: "detail-empty" }, h("p", {}, "Select a secret to inspect or edit."), h("p", { class: "muted" }, "Press ", h("code", {}, "n"), " to create one or ", h("code", {}, "a"), " to request values.")),
+    );
+    splitLayout.classList.remove("has-detail");
+  }
+
+  function setDetail(next: PanelState, content: HTMLElement): void {
+    panel?.cleanup?.();
+    panel = next;
+    detailPane.className = "detail-pane editor";
+    detailPane.replaceChildren(content);
+    splitLayout.classList.add("has-detail");
+  }
+
+  function clearDetail(): void {
+    panel?.cleanup?.();
+    panel = null;
+    drawDetailEmpty();
+  }
+
+  function draw(): void {
+    drawBanner();
+    panel?.sync?.();
+    const result = rows(v.entries, filter.value);
+    shown = result.rows;
+    const terms = filter.value.toLowerCase().split(/\s+/).filter(Boolean);
+    pendingOnly = [];
+    for (const [folded, listShares] of shares) {
+      if (current(entryOf(v.entries, listShares[0].name).revisions).visible) continue;
+      const activeList = activeSharesFor(listShares[0].name);
+      if (!activeList.length) continue;
+      const hay = [listShares[0].name, ...activeList.map((s) => s.recipient)].join(" ").toLowerCase();
+      if (terms.every((t) => hay.includes(t))) pendingOnly.push(folded);
+    }
+    pendingOnly.sort(order);
+
+    const validIds = new Set([...shown.map((r) => r.id), ...pendingOnly]);
+    if (selected && !validIds.has(selected)) selected = null;
+
+    count.textContent =
+      result.secrets === 0
+        ? ""
+        : filter.value.trim()
+          ? `${shown.length} of ${result.secrets} secrets · ${result.values} values`
+          : `${result.secrets} ${result.secrets === 1 ? "secret" : "secrets"} · ${result.values} ${result.values === 1 ? "value" : "values"}`;
+    if (v.skipped) count.textContent += ` · ${v.skipped} unreadable ${v.skipped === 1 ? "revision" : "revisions"} skipped`;
+
+    const items: HTMLElement[] = [];
+    if (result.secrets === 0 && !pendingOnly.length) {
+      const add = h("button", { class: "tbtn tbtn-primary", type: "button", onclick: () => openEditor(null) }, "+ new secret");
+      items.push(h("li", { class: "empty" }, h("p", {}, "No secrets yet."), h("p", {}, "Press ", h("code", {}, "n"), " or ", add, " to add one, or ", h("code", {}, "a"), " to request values.")));
+    } else if (!shown.length && !pendingOnly.length) {
+      items.push(h("li", { class: "empty" }, h("p", {}, `No secret matches “${filter.value.trim()}”.`), h("p", {}, h("code", {}, "esc"), " clears the filter.")));
+    }
+
+    const tabbable = selected ?? shown[0]?.id ?? pendingOnly[0];
+    for (const r of shown) items.push(rowEl(r, r.id === tabbable));
+    for (const folded of pendingOnly) items.push(pendingRowEl(folded, folded === tabbable));
+    list.replaceChildren(...items);
+    if (!panel) drawDetailEmpty();
+  }
+
+  function rowEl(r: Row, tabbable: boolean): HTMLLIElement {
+    const sel = r.id === selected;
+    const activeShares = activeSharesFor(r.name);
+    const answered = activeShares.find((s) => s.kind === "request" && s.state === "answered");
+    const li = h("li", {
+      class: `secret-row${sel ? " sel" : ""}${answered ? " has-answer" : ""}`,
+      tabIndex: tabbable ? 0 : -1,
+      "aria-label": rowLabel(r),
+    });
+
     if (confirming === r.id) {
       const no = h("button", { class: "no", type: "button", onclick: () => closeConfirm() }, h("u", {}, "n"), " keep");
-      if (r.value === null) {
-        const yes = h("button", { class: "yes", type: "button", onclick: () => void deleteGuarded(() => removeEntry(r)) }, h("u", {}, "y"), " delete");
-        li.append(h("span", { class: "confirm" }, h("span", { class: "q" }, r.kind === "parent" ? `delete secret ${r.name} with all its values?` : `delete secret ${r.name}?`), no, yes));
-      } else {
-        const yes = h("button", { class: "yes", type: "button", onclick: () => void deleteGuarded(() => removeValue(r)) }, h("u", {}, "y"), " value");
-        const all = h("button", { class: "all", type: "button", onclick: () => void deleteGuarded(() => removeEntry(r)) }, h("u", {}, "a"), " whole secret");
-        li.append(h("span", { class: "confirm" }, h("span", { class: "q" }, `delete ${rowLabel(r)}?`), no, all, yes));
-      }
+      const yes = h("button", { class: "yes", type: "button", onclick: () => void deleteGuarded(() => removeEntry(r.name)) }, h("u", {}, "y"), " delete");
+      li.append(h("span", { class: "confirm" }, h("span", { class: "q" }, `delete secret ${r.name} with all its values?`), no, yes));
     } else {
-      const value = rev
-        ? h("span", { class: "c-val" }, r.value === "" ? "(empty)" : r.value, (rev.ttl = h("span", { class: "ttl" }, `hides in ${secondsLeft(rev.deadline)} s`)))
-        : null;
-      const button = (key: string, label: string, run: () => void, cls?: string) =>
-        h("button", { type: "button", class: cls, onclick: () => ((selected = r.id), run()) }, h("u", {}, key), ` ${label}`);
+      const nowS = Date.now() / 1000;
+      const latestShare = answered ?? activeShares[0];
+      const noteText = answered
+        ? `● answer from ${answered.recipient}`
+        : latestShare
+          ? (shareTag(latestShare, nowS) ?? r.description)
+          : r.description;
+      const scopesText = r.scopes.map((k) => scopeLabel(k)).join(" · ");
+      const copyable = primaryValue(r.name);
+      const actBtn = (key: string, label: string, runAct: () => void, cls?: string) =>
+        h("button", { type: "button", class: cls, onclick: () => runAct() }, h("u", {}, key), ` ${label}`);
+
       li.append(
-        h("span", { class: "c-desc", title: r.first && r.description ? r.description : undefined }, r.first ? r.description : ""),
-        ...(r.first ? shareLine(r.name) : []),
-        ...(value ? [value] : []),
+        h("span", { class: "sr-name", title: r.name }, ...nameNodes(r.name, r.prefix)),
+        h("span", { class: "sr-fields", title: r.fields.join(", ") || undefined }, r.fields.join(", ")),
+        h("span", { class: "sr-scopes", title: scopesText || undefined }, scopesText),
+        h("span", { class: "sr-note", title: noteText || undefined }, noteText),
         h(
           "span",
-          { class: "act" },
-          r.value === null ? null : button("⏎", rev ? "hide" : "show", () => toggleShow(r)),
-          r.value === null ? null : button("c", "copy", () => void copyValue(r)),
-          button("e", "edit", () => openEditor(r)),
-          button("s", "share", () => openShare(r)),
-          button("d", "delete", () => askDelete(r), "danger"),
+          { class: "sr-act" },
+          answered ? h("button", { type: "button", onclick: () => openReview(answered) }, "review") : null,
+          copyable ? actBtn("c", "copy", () => void copySecret(r.name, copyable)) : null,
+          actBtn("s", "share", () => openShare(r.name)),
+          actBtn("d", "delete", () => askDelete(r.id), "danger"),
         ),
       );
     }
+
     li.addEventListener("click", (e) => {
-      if ((e.target as Element).closest("button") || selected === r.id) return;
-      select(r.id);
+      if ((e.target as Element).closest("button")) return;
+      selectAndOpen(r.id, r.name);
     });
-    // Tab into the list selects the focused row without a redraw.
     li.addEventListener("focus", () => {
       if (selected === r.id || confirming) return;
       selected = r.id;
-      for (const x of list.querySelectorAll(".v-row.sel")) x.classList.remove("sel");
+      for (const x of list.querySelectorAll(".secret-row.sel")) x.classList.remove("sel");
       li.classList.add("sel");
-    });
-    li.addEventListener("dblclick", (e) => {
-      if (!(e.target as Element).closest("button") && r.value !== null) toggleShow(r);
     });
     return li;
   }
 
-  // The entry's shares until their expiry, with revoke while open and review once answered.
-  function shareLine(name: string): HTMLElement[] {
-    const nowS = Date.now() / 1000;
-    const items = (shares.get(foldKey(name)) ?? []).flatMap((s) => {
-      const text = shareTag(s, nowS);
-      if (!text) return [];
-      const open = s.state === "open";
-      const answered = s.state === "answered";
-      return [
-        h(
-          "span",
-          { class: open || answered ? "on" : undefined },
-          text,
-          open ? h("button", { class: "tlink", type: "button", onclick: () => void revoke(s) }, "revoke") : null,
-          answered ? h("button", { class: "tlink", type: "button", onclick: () => openReview(s) }, "review") : null,
-        ),
-      ];
+  function pendingRowEl(folded: string, tabbable: boolean): HTMLLIElement {
+    const group = activeSharesFor(folded);
+    const s = group.find((x) => x.kind === "request" && x.state === "answered") ?? group[0];
+    const name = s.name;
+    const sel = folded === selected;
+    const answered = s.kind === "request" && s.state === "answered";
+    const li = h("li", {
+      class: `secret-row${sel ? " sel" : ""}${answered ? " has-answer" : ""}`,
+      tabIndex: tabbable ? 0 : -1,
+      "aria-label": name,
     });
-    return items.length ? [h("span", { class: "c-share" }, ...items)] : [];
+    const nowS = Date.now() / 1000;
+    const noteText = answered ? `● answer from ${s.recipient}` : (shareTag(s, nowS) ?? "");
+    li.append(
+      h("span", { class: "sr-name", title: name }, ...breakable(name)),
+      h("span", { class: "sr-fields" }, "pending"),
+      h("span", { class: "sr-scopes" }, s.env || s.context ? scopeLabel(lookupKey(s.env, s.context)) : "base"),
+      h("span", { class: "sr-note" }, noteText),
+      h(
+        "span",
+        { class: "sr-act" },
+        answered ? h("button", { type: "button", onclick: () => openReview(s) }, "review") : null,
+        s.state === "open" ? h("button", { type: "button", class: "danger", onclick: () => void revoke(s) }, "revoke") : null,
+      ),
+    );
+    li.addEventListener("click", (e) => {
+      if ((e.target as Element).closest("button")) return;
+      if (!leave()) return;
+      selected = folded;
+      confirming = null;
+      draw();
+      if (answered) openReview(s);
+      else openPending(name);
+    });
+    return li;
+  }
+
+  function primaryValue(name: string): { field: string; value: string } | null {
+    const cur = current(entryOf(v.entries, name).revisions);
+    const variants = [...cur.values.values()];
+    if (!variants.length) return null;
+    const pick =
+      variants.find((x) => x.key === "*:*" && (x.field === "default" || x.field === "")) ??
+      variants.filter((x) => x.key === "*:*").sort((a, b) => fieldOrder(a.field || "default", b.field || "default"))[0] ??
+      variants.sort((a, b) => scopeOrder(a.key, b.key) || fieldOrder(a.field || "default", b.field || "default"))[0];
+    return { field: pick.field || "default", value: pick.value };
+  }
+
+  async function copySecret(name: string, item: { field: string; value: string }): Promise<void> {
+    try {
+      await copy(item.value, (done) => {
+        if (!active()) return;
+        say(done ? "Clipboard cleared." : "This browser kept the value on the clipboard; Hort clears it on your next click or key press here.", done ? "ok" : "error");
+      });
+    } catch (err) {
+      say(messageOf(err), "error");
+      return;
+    }
+    const deadline = Date.now() + CLIPBOARD_S * 1000;
+    const tick = () => show(`copied ${name} · ${item.field} · clipboard clears in ${secondsLeft(deadline)} s`, "ok");
+    say("");
+    tick();
+    countdown = window.setInterval(() => {
+      if (secondsLeft(deadline) > 0 && active()) tick();
+      else window.clearInterval(countdown);
+    }, 1000);
   }
 
   async function revoke(s: OwnShare): Promise<void> {
@@ -650,76 +873,37 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
       return;
     }
     await loadShares();
+    if (panel?.name && foldKey(panel.name) === foldKey(s.name) && (panel.kind === "review" || panel.kind === "pending")) {
+      if (current(entryOf(v.entries, s.name).revisions).visible) openEditor(s.name);
+      else clearDetail();
+    }
     draw();
     say(`Revoked the link for ${s.recipient}. It no longer opens.`, "ok");
   }
 
-  // Redraws one row in place, so an open editor keeps what was typed.
-  function redrawRow(r: Row): void {
-    const i = shown.findIndex((x) => x.id === r.id);
-    const old = list.querySelectorAll<HTMLElement>(".v-row")[i];
-    if (!old) return;
-    const focused = old.contains(document.activeElement);
-    const fresh = rowEl(r, old.tabIndex === 0);
-    old.replaceWith(fresh);
-    if (focused) fresh.focus();
+  function selectAndOpen(id: string, name: string): void {
+    if (panel?.kind === "edit" && panel.name !== null && foldKey(panel.name) === id) {
+      selected = id;
+      confirming = null;
+      draw();
+      return;
+    }
+    if (!leave()) return;
+    selected = id;
+    confirming = null;
+    openEditor(name);
   }
 
-  function select(id: string | null): void {
+  function selectOnly(id: string | null): void {
     selected = id;
     confirming = null;
     draw();
     focusSelected();
   }
 
-  function toggleShow(r: Row): void {
-    const rec = revealed.get(r.id);
-    if (rec) {
-      window.clearInterval(rec.timer);
-      revealed.delete(r.id);
-    } else {
-      const next = { deadline: Date.now() + REVEAL_S * 1000, timer: 0 } as { deadline: number; timer: number; ttl?: HTMLElement };
-      next.timer = window.setInterval(() => {
-        const left = secondsLeft(next.deadline);
-        if (!active() || left <= 0) {
-          window.clearInterval(next.timer);
-          revealed.delete(r.id);
-          const now = rowById(r.id);
-          if (active() && now) redrawRow(now);
-          return;
-        }
-        if (next.ttl) next.ttl.textContent = `hides in ${left} s`;
-      }, 1000);
-      revealed.set(r.id, next);
-    }
-    redrawRow(r);
-  }
-
-  async function copyValue(r: Row): Promise<void> {
-    draw();
-    focusSelected();
-    try {
-      await copy(r.value ?? "", (done) => {
-        if (!active()) return;
-        say(done ? "Clipboard cleared." : "This browser kept the value on the clipboard; Hort clears it on your next click or key press here.", done ? "ok" : "error");
-      });
-    } catch (err) {
-      say(messageOf(err), "error");
-      return;
-    }
-    const deadline = Date.now() + CLIPBOARD_S * 1000;
-    const tick = () => show(`copied ${rowLabel(r)} · clipboard clears in ${secondsLeft(deadline)} s`, "ok");
-    say("");
-    tick();
-    countdown = window.setInterval(() => {
-      if (secondsLeft(deadline) > 0 && active()) tick();
-      else window.clearInterval(countdown);
-    }, 1000);
-  }
-
-  function askDelete(r: Row): void {
-    selected = r.id;
-    confirming = r.id;
+  function askDelete(id: string): void {
+    selected = id;
+    confirming = id;
     draw();
     list.querySelector<HTMLElement>(".confirm .no")?.focus();
   }
@@ -730,11 +914,10 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     focusSelected();
   }
 
-  // One busy guard for both delete paths: no double delete while a write runs.
   async function deleteGuarded(remove: () => Promise<void>): Promise<void> {
     if (deleting) return;
     deleting = true;
-    const buttons = () => list.querySelectorAll<HTMLButtonElement>(".confirm .yes, .confirm .all");
+    const buttons = () => list.querySelectorAll<HTMLButtonElement>(".confirm .yes");
     for (const b of buttons()) b.disabled = true;
     try {
       await remove();
@@ -744,86 +927,29 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     }
   }
 
-  async function removeEntry(r: Row): Promise<void> {
+  async function removeEntry(name: string): Promise<void> {
     try {
-      if (!(await run(() => write(host, u, r.name, [{ op: "delete-entry", field: "", key: "", value: "" }]).then(() => true)))) return;
+      if (!(await run(() => write(host, u, name, [{ op: "delete-entry", field: "", key: "", value: "" }]).then(() => true)))) return;
     } catch (err) {
       say(messageOf(err), "error");
       return;
     }
     confirming = null;
-    for (const x of shown) if (x.name === r.name) {
-      window.clearInterval(revealed.get(x.id)?.timer);
-      revealed.delete(x.id);
-    }
+    if (panel?.name && foldKey(panel.name) === foldKey(name)) clearDetail();
+    selected = null;
     draw();
-    select(null);
-    say(`Deleted ${r.name} with all its values. Earlier values stay in history.`, "ok");
+    focusSelected();
+    say(`Deleted ${name} with all its values. Earlier values stay in history.`, "ok");
   }
 
-  async function removeValue(r: Row): Promise<void> {
-    const index = shown.findIndex((x) => x.id === r.id);
-    try {
-      if (!(await run(() => write(host, u, r.name, [{ op: "delete", field: r.field, key: r.key, value: "" }]).then(() => true)))) return;
-    } catch (err) {
-      say(messageOf(err), "error");
-      return;
-    }
-    confirming = null;
-    window.clearInterval(revealed.get(r.id)?.timer);
-    revealed.delete(r.id);
-    draw();
-    select(shown[Math.min(index, shown.length - 1)]?.id ?? null);
-    say(`Deleted ${rowLabel(r)}. Earlier values stay in history.`, "ok");
-  }
+  const leave = () => !panel?.dirty?.() || confirm(panel.name === null ? "Discard the new secret?" : `Discard unsaved changes to ${panel.name}?`);
 
-  function openEditor(r: Row | null): void {
-    if (editing?.grid && (r ? editing.name !== null && foldKey(editing.name) === foldKey(r.name) : editing.name === null)) {
-      editing.el.querySelector<HTMLElement>(r ? "textarea" : "input")?.focus();
-      return;
-    }
+  function closeDetail(): void {
     if (!leave()) return;
-    confirming = null;
-    editing = { name: r?.name ?? null, ...editorEl(r) };
-    draw();
-    editing.el.querySelector<HTMLElement>(r ? "textarea" : "input")?.focus();
-  }
-
-  function openShare(r: Row): void {
-    if (!leave()) return;
-    confirming = null;
-    selected = r.id;
-    const fields = shareFields(entryOf(v.entries, r.name).revisions, r.env, r.context);
-    openPanel(r.name, shareEl({ name: r.name, description: r.description, env: r.env, context: r.context, fields }, fields.length > 0));
-  }
-
-  function openPanel(name: string, el: HTMLElement): void {
-    editing = { name, el };
-    draw();
-    el.querySelector<HTMLElement>("input:not([type=radio])")?.focus();
-  }
-
-  function openReview(s: OwnShare): void {
-    if (!leave()) return;
-    confirming = null;
-    openPanel(s.name, reviewEl(s));
-  }
-
-  function closeEditor(): void {
-    if (!leave()) return;
-    editing = null;
+    clearDetail();
     draw();
     focusSelected();
   }
-
-  const text = (value = "", placeholder = "") => h("input", { autocomplete: "off", spellcheck: false, value, placeholder });
-  const labelled = (label: string, el: HTMLInputElement | HTMLTextAreaElement, cls?: string) => {
-    el.id = `v-${++inputs}`;
-    return h("div", { class: cls }, h("label", { htmlFor: el.id }, label), el);
-  };
-
-  // False when the open editor holds unsaved edits and the user keeps them.
-  const leave = () => !editing?.grid?.dirty() || confirm(editing.name === null ? "Discard the new secret?" : `Close ${editing.name} and discard its unsaved changes?`);
 
   // Env and context names used anywhere in the loaded vault.
   function usedNames(): { envs: string[]; contexts: string[] } {
@@ -839,547 +965,967 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     return { envs: uniqueFold(envs).sort(order), contexts: uniqueFold(contexts).sort(order) };
   }
 
-  // The value grid: rows are env/context combinations, columns are fields.
-  // `commit` receives every change (values, deletions, description) at once;
-  // with `cancel` the grid belongs to a new secret (Save / Cancel instead of Save changes / Discard).
-  function valueGrid(o: { saved: () => Current; commit: (changes: Change[]) => Promise<void>; done: string; cancel?: () => void }): Grid {
-    const cellId = (f: string, key: string) => `${foldKey(f)}\0${foldKey(key)}`;
-    const tokens = (input: HTMLInputElement) => uniqueFold(input.value.split(/[,\s]+/).filter(Boolean));
-    type Saved = { field: string; key: string; value: string };
-    let saved = new Map<string, Saved>();
-    let savedDesc = o.saved().description;
-    const draft = new Map<string, Saved>(); // cells whose text differs from the saved value
-    const removed = new Set<string>(); // folded keys of saved rows marked for deletion
-    let newRows: string[] = [];
-    let extraFields: string[] = [];
-    let masked = true;
-    let addingField = false;
-    let hideTimer: number | undefined;
+  const text = (value = "", placeholder = "") => h("input", { autocomplete: "off", spellcheck: false, value, placeholder });
+  const labelled = (label: string, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, cls?: string) => {
+    el.id = `v-${++inputs}`;
+    return h("div", { class: cls }, h("label", { htmlFor: el.id }, label), el);
+  };
 
-    const out = h("span", { class: "g-msg", role: "status" });
-    const note = (message: string, error = false) => {
-      out.textContent = message;
-      out.classList.toggle("err", error);
-    };
-    const desc = text(savedDesc);
-    const table = h("table", { class: "vgrid masked" });
-    const sum = h("span", { class: "sum" });
-    const saveButton = h("button", { class: "tbtn tbtn-primary", type: "button" }, o.cancel ? "Save" : "Save changes");
-    const discardButton = h("button", { class: "tbtn", type: "button" }, o.cancel ? "Cancel" : "Discard");
-    const showButton = h("button", { class: "tbtn", type: "button" }, "Show values");
-    const envInput = text("", "dev, staging, prod");
-    const contextInput = text("", "any");
-    const addRowsButton = h("button", { class: "tbtn", type: "button" });
-    const envSuggest = h("div", { class: "sugg" });
-    const contextSuggest = h("div", { class: "sugg" });
+  // -------------------------------------------------------------------------
+  // Detail / Scope-bar + Field-rows Editor
 
-    const eff = (f: string, key: string) => (removed.has(foldKey(key)) ? "" : (draft.get(cellId(f, key))?.value ?? saved.get(cellId(f, key))?.value ?? ""));
-    // Where an empty cell gets its value from: the lookup fallback.
-    const origin = (f: string, key: string) => {
-      const { env, context } = splitKey(key);
-      if (context && env && eff(f, lookupKey(env, ""))) return `↳ ${env}`;
-      if (key !== "*:*" && eff(f, "*:*")) return "↳ any";
-      return "";
-    };
-    const rowKeys = () => uniqueFold(["*:*", ...[...saved.values()].map((x) => x.key).sort(order), ...newRows]);
-    const fields = () => {
-      const all = uniqueFold([...[...saved.values()].map((x) => x.field).sort(order), ...extraFields]);
-      return all.length ? all : [""];
-    };
-    const cells = () => [...table.querySelectorAll<HTMLTextAreaElement>(".cell")];
+  function openEditor(name: string | null): void {
+    if (panel?.kind === "edit" && (name === null ? panel.name === null : panel.name !== null && foldKey(panel.name) === foldKey(name))) {
+      detailPane.querySelector<HTMLElement>(name ? ".fr-val input, .fr-val textarea" : "input")?.focus();
+      return;
+    }
+    if (!leave()) return;
+    confirming = null;
+    if (name !== null) selected = foldKey(name);
+    const ed = buildEditor(name);
+    setDetail({ kind: "edit", name, sync: ed.sync, dirty: ed.dirty, cleanup: ed.cleanup }, ed.el);
+    draw();
+    if (name === null) detailPane.querySelector<HTMLElement>("input")?.focus();
+  }
 
-    function diff() {
-      const changes: Change[] = [];
-      let added = 0;
-      let changed = 0;
-      let deleted = 0;
-      for (const x of draft.values()) {
-        if (removed.has(foldKey(x.key))) continue;
-        if (x.value === "") {
-          changes.push({ op: "delete", field: x.field, key: x.key, value: "" });
-          deleted++;
-        } else {
-          changes.push({ op: "set", field: x.field, key: x.key, value: x.value });
-          if (saved.has(cellId(x.field, x.key))) changed++;
-          else added++;
-        }
-      }
-      for (const x of saved.values()) {
-        if (!removed.has(foldKey(x.key))) continue;
-        changes.push({ op: "delete", field: x.field, key: x.key, value: "" });
-        deleted++;
-      }
-      const described = desc.value.trim() !== savedDesc;
-      if (described) changes.push({ op: "describe", field: "", key: "", value: desc.value.trim() });
-      return { changes, parts: [added && `${added} new`, changed && `${changed} changed`, deleted && `${deleted} deleted`, described && "description"].filter(Boolean) };
+  function buildEditor(entryName: string | null): { el: HTMLElement; sync: () => void; dirty: () => boolean; cleanup: () => void } {
+    let saved = new Map<string, SavedCell>();
+    let savedDesc = "";
+    const draft = new Map<string, { field: string; key: string; value: string }>();
+    const deleted = new Set<string>();
+    const editingOverrides = new Set<string>();
+    let addedScopes: string[] = [];
+    let addedFields: string[] = entryName === null ? ["default"] : [];
+    let activeKey = "*:*";
+    let addingScope = false;
+    let initialScopePicked = false;
+
+    const revealedFields = new Map<string, { deadline: number; timer: number }>();
+    const clearReveals = () => {
+      for (const rec of revealedFields.values()) window.clearInterval(rec.timer);
+      revealedFields.clear();
+    };
+
+    const nameInput = entryName === null ? text("", "e.g. stripe_api_key") : null;
+    const descInput = text("", "optional description");
+    const statusMsg = h("p", { class: "g-msg", role: "status" });
+    const note = (msg: string, err = false) => {
+      statusMsg.textContent = msg;
+      statusMsg.classList.toggle("err", err);
+    };
+
+    const backBtn = h("button", { class: "tbtn detail-back", type: "button", onclick: closeDetail }, "← Secrets");
+    const headActions = h("div", { class: "row-actions" });
+    const headTitle = h("h3", {}, entryName ?? "> new secret");
+    const head = h("div", { class: "detail-head" }, backBtn, headTitle, headActions);
+
+    const sharesStrip = h("div", { class: "c-share" });
+    const scopeBar = h("div", { class: "scope-bar", role: "tablist", "aria-label": "Scopes" });
+    const scopeAddBar = h("div", { class: "scope-add-bar" });
+    const fieldRows = h("div", { class: "field-rows" });
+    const savebar = h("div", { class: "savebar" });
+
+    const allSaved = (): Current => current(entryName ? entryOf(v.entries, entryName).revisions : []);
+
+    function allFieldNames(): string[] {
+      const names: string[] = [];
+      for (const [id, x] of saved) if (!deleted.has(id)) names.push(x.field);
+      for (const d of draft.values()) names.push(d.field);
+      for (const f of addedFields) names.push(f);
+      return uniqueFold(names).sort(fieldOrder);
     }
 
-    function summary(): void {
-      const { parts } = diff();
-      sum.textContent = parts.length ? parts.join(" · ") : "No changes";
-      saveButton.disabled = !parts.length;
-      discardButton.disabled = !parts.length && !o.cancel;
-      for (const c of cells()) c.placeholder = origin(c.dataset.f!, c.dataset.key!);
+    function allScopes(): string[] {
+      const keys: string[] = [];
+      for (const [id, x] of saved) if (x.key !== "*:*" && !deleted.has(id)) keys.push(x.key);
+      for (const d of draft.values()) if (d.key !== "*:*") keys.push(d.key);
+      for (const k of addedScopes) if (k !== "*:*") keys.push(k);
+      return ["*:*", ...uniqueFold(keys).sort(order)];
     }
 
-    const fit = (t: HTMLTextAreaElement) => {
-      t.style.height = "auto";
-      t.style.height = `${t.scrollHeight}px`;
-    };
+    function scopeOverrideCount(k: string): number {
+      const seen = new Set<string>();
+      for (const [id, x] of saved) if (foldKey(x.key) === foldKey(k) && !deleted.has(id)) seen.add(foldKey(x.field));
+      for (const d of draft.values()) if (foldKey(d.key) === foldKey(k)) seen.add(foldKey(d.field));
+      return seen.size;
+    }
 
-    function drawTable(): void {
-      const cols = fields();
-      const head = h("tr", {}, h("th", { class: "dim" }, "Env"), h("th", { class: "dim" }, "Context"), ...cols.map((f) => h("th", {}, f || "default")));
-      const last = h("th", { class: "g-act" });
-      let fieldInput: HTMLInputElement | null = null;
-      if (addingField) {
-        const fin = h("input", { class: "th-in", placeholder: "field name", "aria-label": "New field name", autocomplete: "off" });
-        const commitField = () => {
-          if (!addingField) return;
-          const typed = fin.value.trim();
-          const name = typed === "default" ? "" : typed;
-          const known = cols.some((c) => foldKey(c) === foldKey(name));
-          addingField = false;
-          if (typed && !known) extraFields.push(name);
-          note(typed && known ? `Field ${typed} already exists.` : "", Boolean(typed && known));
-          drawTable();
-          if (typed) cells().find((c) => foldKey(c.dataset.f!) === foldKey(name))?.focus();
-        };
-        fin.addEventListener("keydown", (e) => {
-          if (e.key === "Enter") commitField();
-          if (e.key === "Escape") {
-            e.stopPropagation();
-            fin.value = "";
-            commitField();
-          }
-        });
-        fin.addEventListener("blur", commitField);
-        last.append(fin);
-        fieldInput = fin;
-      } else {
-        last.append(h("button", { class: "th-add", type: "button", onclick: () => { addingField = true; drawTable(); } }, "+ Field"));
+    // Active explicit cell value for (f, k) in current draft+saved state, or null if none.
+    function explicitCell(f: string, k: string): { value: string; isDraft: boolean; isLegacy: boolean; savedCell?: SavedCell } | null {
+      const id = cellId(f, k);
+      if (deleted.has(id)) return null;
+      const d = draft.get(id);
+      if (d) return { value: d.value, isDraft: true, isLegacy: saved.get(id)?.legacyEmptyField ?? false, savedCell: saved.get(id) };
+      const s = saved.get(id);
+      if (s) return { value: s.value, isDraft: false, isLegacy: s.legacyEmptyField, savedCell: s };
+      return null;
+    }
+
+    // Inherited value + source for a non-base scope.
+    function inheritedFor(f: string, k: string): { from: string; value: string } | null {
+      const res = resolveScopeField(saved, draft, deleted, f, k);
+      return res.source === "inherited" && res.value !== null && res.from ? { from: res.from, value: res.value } : null;
+    }
+
+    function diff(): { changes: Change[]; logicalCount: number } {
+      return buildEditorChanges({ saved, draft, deleted, savedDesc, nextDesc: descInput.value });
+    }
+
+    function drawHead(): void {
+      if (!entryName) {
+        const closeBtn = h("button", { class: "tbtn", type: "button", onclick: closeDetail }, h("kbd", {}, "esc"), "cancel");
+        headActions.replaceChildren(closeBtn);
+        return;
       }
-      head.append(last);
-      const bodyRows = rowKeys().map((key) => {
-        const { env, context } = splitKey(key);
-        const gone = removed.has(foldKey(key));
-        const tr = h("tr", { class: gone ? "removed" : "" }, h("td", { class: `g-scope${env ? "" : " none"}` }, env || "any"), h("td", { class: `g-scope${context ? "" : " none"}` }, context || "any"));
-        for (const f of cols) {
-          const id = cellId(f, key);
-          const cell = h("textarea", {
-            class: "cell",
-            rows: 1,
-            value: eff(f, key),
-            disabled: gone,
-            autocomplete: "off",
-            "aria-label": `${f || "default"}, env ${env || "any"}, context ${context || "any"}`,
-            ...notALogin,
-          });
-          cell.spellcheck = false;
-          Object.assign(cell.dataset, { f, key });
-          const mark = () => cell.classList.toggle("changed", draft.has(id));
-          mark();
-          cell.addEventListener("input", () => {
-            if (cell.value === (saved.get(id)?.value ?? "")) draft.delete(id);
-            else draft.set(id, { field: f, key, value: cell.value });
-            mark();
-            fit(cell);
-            summary();
-          });
-          cell.addEventListener("focus", () => fit(cell));
-          cell.addEventListener("blur", () => (cell.style.height = ""));
-          cell.addEventListener("keydown", (e) => {
-            if (e.key !== "Enter" || e.shiftKey || e.metaKey || e.ctrlKey || e.isComposing) return;
-            e.preventDefault();
-            const column = cells().filter((c) => c.dataset.f === f && !c.disabled);
-            column[column.indexOf(cell) + 1]?.focus();
-          });
-          tr.append(h("td", { class: "val", "data-label": f || "default" }, cell));
+      const activeList = activeSharesFor(entryName);
+      const answered = activeList.find((s) => s.kind === "request" && s.state === "answered");
+      const shareBtn = h("button", { class: "tbtn", type: "button", onclick: () => openShare(entryName, activeKey) }, "↗ Share / Request");
+      const reviewBtn = answered ? h("button", { class: "tbtn tbtn-primary", type: "button", onclick: () => openReview(answered) }, "Review answer") : null;
+      const delBtn = h("button", { class: "tbtn danger", type: "button" }, "Delete");
+      delBtn.addEventListener("click", async () => {
+        if (!delBtn.classList.contains("armed")) {
+          delBtn.classList.add("armed");
+          delBtn.textContent = "Confirm delete";
+          return;
         }
-        const isNew = newRows.some((k) => foldKey(k) === foldKey(key));
-        tr.append(
-          h(
-            "td",
-            { class: "g-act" },
-            key === "*:*"
-              ? null
-              : h(
-                  "button",
-                  {
-                    class: "tbtn",
-                    type: "button",
-                    "aria-label": `${gone ? "Keep" : "Remove"} ${key}`,
-                    onclick: () => {
-                      if (isNew) {
-                        newRows = newRows.filter((k) => foldKey(k) !== foldKey(key));
-                        for (const [id, x] of draft) if (foldKey(x.key) === foldKey(key)) draft.delete(id);
-                      } else if (gone) removed.delete(foldKey(key));
-                      else removed.add(foldKey(key));
-                      drawTable();
-                    },
-                  },
-                  gone ? "Undo" : "Remove",
-                ),
-          ),
-        );
-        return tr;
+        delBtn.disabled = true;
+        await removeEntry(entryName);
       });
-      table.replaceChildren(h("thead", {}, head), h("tbody", {}, ...bodyRows));
-      fieldInput?.focus();
-      summary();
+      headActions.replaceChildren(...[reviewBtn, shareBtn, delBtn].filter((x): x is HTMLButtonElement => x !== null));
+
+      const nowS = Date.now() / 1000;
+      const shareItems = activeList.flatMap((s) => {
+        const t = shareTag(s, nowS);
+        if (!t) return [];
+        const isOpen = s.state === "open";
+        const isAns = s.state === "answered";
+        return [
+          h(
+            "span",
+            { class: isOpen || isAns ? "on" : undefined },
+            t,
+            isOpen ? h("button", { class: "tlink", type: "button", onclick: () => void revoke(s) }, "revoke") : null,
+            isAns ? h("button", { class: "tlink", type: "button", onclick: () => openReview(s) }, "review →") : null,
+          ),
+        ];
+      });
+      sharesStrip.replaceChildren(...shareItems);
+      sharesStrip.hidden = shareItems.length === 0;
     }
 
-    function combos(): string[] {
-      const envs = tokens(envInput);
-      const contexts = tokens(contextInput);
-      const have = new Set(rowKeys().map(foldKey));
-      const list: string[] = [];
-      for (const env of envs.length ? envs : [""]) for (const context of contexts.length ? contexts : [""]) if (!have.has(foldKey(lookupKey(env, context)))) list.push(lookupKey(env, context));
-      return list;
-    }
-
-    function addState(): void {
-      const n = combos().length;
-      addRowsButton.textContent = n === 1 ? "Add 1 row" : `Add ${n} rows`;
-      addRowsButton.disabled = n === 0;
-      for (const [box, input] of [[envSuggest, envInput], [contextSuggest, contextInput]] as const) {
-        for (const b of box.children) b.setAttribute("aria-pressed", String(tokens(input).some((t) => foldKey(t) === foldKey(b.textContent ?? ""))));
+    function drawSavebar(): void {
+      const { changes, logicalCount } = diff();
+      if (!logicalCount) {
+        savebar.replaceChildren();
+        savebar.hidden = true;
+        return;
       }
-    }
-
-    function suggest(box: HTMLElement, input: HTMLInputElement, names: string[]): void {
-      box.replaceChildren(
-        ...names.map((name) =>
-          h("button", { type: "button", onclick: () => { const t = tokens(input); input.value = (t.some((x) => foldKey(x) === foldKey(name)) ? t.filter((x) => foldKey(x) !== foldKey(name)) : [...t, name]).join(", "); addState(); } }, name),
-        ),
+      savebar.hidden = false;
+      const discardBtn = h("button", { class: "tbtn", type: "button" }, entryName === null ? "Cancel" : "Discard");
+      const saveBtn = h("button", { class: "tbtn tbtn-primary", type: "button" }, h("kbd", {}, "⌘⏎"), entryName === null ? "Save secret" : "Save changes");
+      discardBtn.addEventListener("click", () => {
+        if (entryName === null) return closeDetail();
+        draft.clear();
+        deleted.clear();
+        editingOverrides.clear();
+        addedScopes = [];
+        addedFields = [];
+        descInput.value = savedDesc;
+        note("");
+        clearReveals();
+        drawScopeBar();
+        drawFields();
+        drawSavebar();
+      });
+      saveBtn.addEventListener("click", () => void commitSave(saveBtn, changes));
+      savebar.replaceChildren(
+        h("span", { class: "sum" }, `${logicalCount} ${logicalCount === 1 ? "change" : "changes"}`),
+        discardBtn,
+        saveBtn,
       );
     }
 
-    // Reads the saved entry again, keeps every unsaved edit.
-    function sync(): void {
-      const cur = o.saved();
-      saved = new Map([...cur.values.values()].map((x) => [cellId(x.field, x.key), x]));
-      if (desc.value === savedDesc) desc.value = cur.description;
-      savedDesc = cur.description;
-      const used = usedNames();
-      suggest(envSuggest, envInput, used.envs);
-      suggest(contextSuggest, contextInput, used.contexts);
-      addState();
-      drawTable();
-    }
-
-    const reset = () => {
-      draft.clear();
-      removed.clear();
-      newRows = [];
-      extraFields = [];
-    };
-
-    envInput.addEventListener("input", addState);
-    contextInput.addEventListener("input", addState);
-    desc.addEventListener("input", summary);
-    addRowsButton.addEventListener("click", () => {
-      const list = combos();
-      newRows.push(...list);
-      envInput.value = contextInput.value = "";
-      addState();
-      drawTable();
-      cells().find((c) => c.dataset.key === list[0])?.focus();
-    });
-    showButton.addEventListener("click", () => {
-      window.clearTimeout(hideTimer);
-      masked = !masked;
-      table.classList.toggle("masked", masked);
-      showButton.textContent = masked ? "Show values" : "Hide values";
-      if (!masked) {
-        hideTimer = window.setTimeout(() => {
-          masked = true;
-          table.classList.add("masked");
-          showButton.textContent = "Show values";
-        }, REVEAL_S * 1000);
+    async function commitSave(saveBtn: HTMLButtonElement, changes: Change[]): Promise<void> {
+      const targetName = entryName ?? nameInput!.value.trim();
+      if (!targetName) {
+        note("Secret name is required.", true);
+        nameInput?.focus();
+        return;
       }
-    });
-    saveButton.addEventListener("click", async () => {
-      const { changes } = diff();
       if (!changes.length) return;
-      saveButton.disabled = true;
+      saveBtn.disabled = true;
       note("");
       try {
-        await o.commit(changes);
-        reset();
+        const result = await run(() => write(host, u, targetName, changes));
+        if (!result) return;
+        draft.clear();
+        deleted.clear();
+        editingOverrides.clear();
+        addedScopes = [];
+        addedFields = [];
+        clearReveals();
+        if (entryName === null) {
+          selected = foldKey(result.name);
+          openEditor(result.name);
+          say(`Saved ${result.name}.`, "ok");
+          return;
+        }
         sync();
-        note(o.done);
+        draw();
+        note(`Saved ${result.name}.`);
       } catch (err) {
         note(messageOf(err), true);
-        summary();
+      } finally {
+        saveBtn.disabled = false;
       }
-    });
-    discardButton.addEventListener("click", () => {
-      if (o.cancel) return o.cancel();
-      reset();
-      desc.value = savedDesc;
-      note("");
-      drawTable();
-    });
+    }
 
-    const envField = labelled("Envs", envInput);
-    envField.append(envSuggest);
-    const contextField = labelled("Contexts", contextInput);
-    contextField.append(contextSuggest);
+    function drawScopeBar(): void {
+      const scopes = allScopes();
+      if (!scopes.some((k) => foldKey(k) === foldKey(activeKey))) activeKey = "*:*";
+      const tabs = scopes.map((k) => {
+        const isBase = k === "*:*";
+        const isSel = foldKey(k) === foldKey(activeKey);
+        const cnt = isBase ? 0 : scopeOverrideCount(k);
+        const label = isBase ? "* base" : `${scopeLabel(k)}${cnt ? ` (${cnt})` : ""}`;
+        return h(
+          "button",
+          {
+            class: "scope-tab",
+            type: "button",
+            role: "tab",
+            "aria-selected": String(isSel),
+            onclick: () => {
+              if (foldKey(activeKey) === foldKey(k)) return;
+              clearReveals();
+              activeKey = k;
+              drawScopeBar();
+              drawFields();
+            },
+          },
+          label,
+        );
+      });
+      const addScopeBtn = h(
+        "button",
+        {
+          class: "scope-add-btn",
+          type: "button",
+          "aria-expanded": String(addingScope),
+          onclick: () => {
+            addingScope = !addingScope;
+            drawScopeAddBar();
+            drawScopeBar();
+          },
+        },
+        "+ scope",
+      );
+      const removeScopeBtn =
+        activeKey !== "*:*"
+          ? h(
+              "button",
+              {
+                class: "tbtn danger",
+                type: "button",
+                onclick: () => removeScope(activeKey),
+              },
+              "remove scope",
+            )
+          : null;
+      scopeBar.replaceChildren(...[...tabs, addScopeBtn, removeScopeBtn].filter((x): x is HTMLButtonElement => x !== null));
+    }
+
+    function removeScope(k: string): void {
+      const fk = foldKey(k);
+      for (const [id, x] of saved) {
+        if (foldKey(x.key) === fk) deleted.add(id);
+      }
+      for (const [id, d] of [...draft]) {
+        if (foldKey(d.key) === fk) draft.delete(id);
+      }
+      for (const id of [...editingOverrides]) {
+        if (id.endsWith(`\0${fk}`)) editingOverrides.delete(id);
+      }
+      addedScopes = addedScopes.filter((s) => foldKey(s) !== fk);
+      activeKey = "*:*";
+      clearReveals();
+      drawScopeBar();
+      drawFields();
+      drawSavebar();
+    }
+
+    function drawScopeAddBar(): void {
+      if (!addingScope) {
+        scopeAddBar.replaceChildren();
+        scopeAddBar.hidden = true;
+        return;
+      }
+      scopeAddBar.hidden = false;
+      const envIn = text("", "env (e.g. prod)");
+      const ctxIn = text("", "context (optional)");
+      const errSpan = h("span", { class: "err", role: "status" });
+      const used = usedNames();
+
+      const suggRow = (names: string[], target: HTMLInputElement) =>
+        names.length
+          ? h(
+              "div",
+              { class: "sugg" },
+              ...names.map((n) =>
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    onclick: () => {
+                      target.value = foldKey(target.value.trim()) === foldKey(n) ? "" : n;
+                    },
+                  },
+                  n,
+                ),
+              ),
+            )
+          : null;
+
+      const submitScope = () => {
+        const rawEnv = envIn.value.trim();
+        const rawCtx = ctxIn.value.trim();
+        const env = rawEnv === "*" ? "" : rawEnv;
+        const ctx = rawCtx === "*" ? "" : rawCtx;
+        if (!env && !ctx) {
+          errSpan.textContent = "Enter an env or context.";
+          return envIn.focus();
+        }
+        if (!validScopePart(env) || !validScopePart(ctx)) {
+          errSpan.textContent = "No ':', whitespace, control chars, or '*'.";
+          return;
+        }
+        const key = lookupKey(env, ctx);
+        const existing = allScopes().find((k) => foldKey(k) === foldKey(key));
+        if (!existing) addedScopes.push(key);
+        activeKey = existing ?? key;
+        addingScope = false;
+        clearReveals();
+        drawScopeAddBar();
+        drawScopeBar();
+        drawFields();
+      };
+
+      const addBtn = h("button", { class: "tbtn tbtn-primary", type: "button", onclick: submitScope }, "+ Add");
+      const cancelBtn = h(
+        "button",
+        {
+          class: "tbtn",
+          type: "button",
+          onclick: () => {
+            addingScope = false;
+            drawScopeAddBar();
+            drawScopeBar();
+          },
+        },
+        "Cancel",
+      );
+      for (const inp of [envIn, ctxIn]) {
+        inp.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            submitScope();
+          } else if (e.key === "Escape") {
+            e.stopPropagation();
+            addingScope = false;
+            drawScopeAddBar();
+            drawScopeBar();
+          }
+        });
+      }
+
+      const envBox = labelled("Env", envIn);
+      const envSugg = suggRow(used.envs, envIn);
+      if (envSugg) envBox.append(envSugg);
+      const ctxBox = labelled("Context", ctxIn);
+      const ctxSugg = suggRow(used.contexts, ctxIn);
+      if (ctxSugg) ctxBox.append(ctxSugg);
+      scopeAddBar.replaceChildren(envBox, ctxBox, h("div", { class: "row-actions" }, addBtn, cancelBtn, errSpan));
+      envIn.focus();
+    }
+
+    function toggleFieldReveal(id: string, redrawTarget: () => void): void {
+      const existing = revealedFields.get(id);
+      if (existing) {
+        window.clearInterval(existing.timer);
+        revealedFields.delete(id);
+        redrawTarget();
+        return;
+      }
+      const next = { deadline: Date.now() + REVEAL_S * 1000, timer: 0 };
+      next.timer = window.setInterval(() => {
+        if (!active() || secondsLeft(next.deadline) <= 0) {
+          window.clearInterval(next.timer);
+          revealedFields.delete(id);
+          if (active()) redrawTarget();
+        }
+      }, 1000);
+      revealedFields.set(id, next);
+      redrawTarget();
+    }
+
+    function copyFieldValue(f: string, value: string): void {
+      void copy(value, (done) => {
+        if (!active()) return;
+        say(done ? "Clipboard cleared." : "This browser kept the value on the clipboard; Hort clears it on your next click or key press here.", done ? "ok" : "error");
+      }).then(
+        () => {
+          const deadline = Date.now() + CLIPBOARD_S * 1000;
+          const label = entryName ?? (nameInput?.value.trim() || "secret");
+          const tick = () => show(`copied ${label} · ${f} · clipboard clears in ${secondsLeft(deadline)} s`, "ok");
+          say("");
+          tick();
+          countdown = window.setInterval(() => {
+            if (secondsLeft(deadline) > 0 && active()) tick();
+            else window.clearInterval(countdown);
+          }, 1000);
+        },
+        (err) => say(messageOf(err), "error"),
+      );
+    }
+
+    // Inline + [field name] [value] [+ add] (kept across field redraws so typing isn't lost)
+    const addName = text("", "field name");
+    addName.setAttribute("aria-label", "New field name");
+    const addVal = h("input", { type: "password", placeholder: "value", autocomplete: "off", "aria-label": "New field value", ...notALogin });
+    addVal.spellcheck = false;
+    const addErr = h("span", { class: "err", role: "status" });
+    const commitAddField = () => {
+      const fname = addName.value.trim();
+      if (!fname) {
+        addErr.textContent = "Field name is required.";
+        return addName.focus();
+      }
+      if (!FIELD_RE.test(fname)) {
+        addErr.textContent = "Use lowercase letters, digits, ., _, -.";
+        return addName.focus();
+      }
+      const id = cellId(fname, activeKey);
+      if (explicitCell(fname, activeKey) !== null) {
+        addErr.textContent = `Field ${fname} already exists in this scope.`;
+        return addName.focus();
+      }
+      deleted.delete(id);
+      if (!allFieldNames().some((x) => foldKey(x) === foldKey(fname))) addedFields.push(fname);
+      if (addVal.value !== "" || activeKey !== "*:*" || entryName !== null) {
+        draft.set(id, { field: fname, key: activeKey, value: addVal.value });
+      }
+      addName.value = "";
+      addVal.value = "";
+      addErr.textContent = "";
+      drawScopeBar();
+      drawFields();
+      drawSavebar();
+    };
+    const addFieldBtn = h("button", { class: "tbtn", type: "button", onclick: commitAddField }, "+ add");
+    for (const inp of [addName, addVal]) {
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commitAddField();
+        }
+      });
+    }
+    const addRow = h("div", { class: "field-add-row" }, h("span", { class: "muted" }, "+"), addName, addVal, addFieldBtn, addErr);
+
+    function drawFields(): void {
+      const fields = allFieldNames();
+      const isBase = activeKey === "*:*";
+
+      const rowsEl = fields.map((f) => {
+        const id = cellId(f, activeKey);
+        const exp = explicitCell(f, activeKey);
+        const isEditingOverride = !isBase && editingOverrides.has(id);
+        const inherited = !isBase && !exp ? inheritedFor(f, activeKey) : null;
+        const isRevealed = revealedFields.has(id);
+
+        const badge = isBase
+          ? exp
+            ? h("span", { class: "fr-badge base" }, "base")
+            : addedFields.some((a) => foldKey(a) === foldKey(f))
+              ? h("span", { class: "fr-badge base" }, "base")
+              : h("span", { class: "fr-badge inherited" }, "not in base")
+          : exp || isEditingOverride
+            ? h("span", { class: "fr-badge ovr" }, "ovr")
+            : inherited
+              ? h("span", { class: "fr-badge inherited" }, `↳ inherited from ${inherited.from}`)
+              : h("span", { class: "fr-badge inherited" }, "not set");
+
+        const editable = isBase || exp !== null || isEditingOverride;
+        const currentValue = exp ? exp.value : isEditingOverride ? "" : inherited ? inherited.value : "";
+        const valWrap = h("div", { class: "fr-val" });
+
+        if (editable) {
+          const multiline = currentValue.includes("\n");
+          const ctrl = multiline
+            ? h("textarea", {
+                class: `cell${isRevealed ? "" : " masked"}`,
+                rows: Math.min(8, Math.max(2, currentValue.split("\n").length)),
+                value: currentValue,
+                placeholder: isBase ? "enter value" : "enter override value",
+                autocomplete: "off",
+                "aria-label": `${f} value`,
+                ...notALogin,
+              })
+            : h("input", {
+                type: isRevealed ? "text" : "password",
+                value: currentValue,
+                placeholder: isBase ? "enter value" : "enter override value",
+                autocomplete: "off",
+                "aria-label": `${f} value`,
+                ...notALogin,
+              });
+          ctrl.spellcheck = false;
+          ctrl.addEventListener("input", () => {
+            const s = saved.get(id);
+            deleted.delete(id);
+            if (s && ctrl.value === s.value) {
+              draft.delete(id);
+            } else if (!s && isEditingOverride && ctrl.value === "") {
+              draft.delete(id);
+            } else {
+              draft.set(id, { field: f, key: activeKey, value: ctrl.value });
+            }
+            drawScopeBar();
+            drawSavebar();
+          });
+          valWrap.append(ctrl);
+        } else {
+          const disp = inherited
+            ? h("span", { class: isRevealed ? "c-val" : "muted" }, isRevealed ? (inherited.value === "" ? "(empty)" : inherited.value) : "••••••••")
+            : h("span", { class: "muted" }, "—");
+          valWrap.append(disp);
+        }
+
+        const canShow = editable || inherited !== null;
+        const copyVal = editable ? currentValue : (inherited?.value ?? null);
+        const showBtn = canShow
+          ? h("button", { class: "tbtn", type: "button", onclick: () => toggleFieldReveal(id, drawFields) }, isRevealed ? "hide" : "show")
+          : null;
+        const copyBtn =
+          copyVal !== null && (exp !== null || inherited !== null)
+            ? h("button", { class: "tbtn", type: "button", onclick: () => copyFieldValue(f, copyVal) }, "copy")
+            : null;
+
+        let scopeAction: HTMLButtonElement | null = null;
+        if (isBase) {
+          if (exp !== null || addedFields.some((a) => foldKey(a) === foldKey(f))) {
+            scopeAction = h(
+              "button",
+              {
+                class: "tbtn danger",
+                type: "button",
+                onclick: () => {
+                  draft.delete(id);
+                  if (saved.has(id)) deleted.add(id);
+                  addedFields = addedFields.filter((a) => foldKey(a) !== foldKey(f));
+                  drawFields();
+                  drawSavebar();
+                },
+              },
+              "remove field",
+            );
+          }
+        } else if (exp !== null || isEditingOverride) {
+          scopeAction = h(
+            "button",
+            {
+              class: "tbtn",
+              type: "button",
+              onclick: () => {
+                draft.delete(id);
+                editingOverrides.delete(id);
+                if (saved.has(id)) deleted.add(id);
+                drawScopeBar();
+                drawFields();
+                drawSavebar();
+              },
+            },
+            "reset",
+          );
+        } else {
+          scopeAction = h(
+            "button",
+            {
+              class: "tbtn",
+              type: "button",
+              onclick: () => {
+                editingOverrides.add(id);
+                drawFields();
+                fieldRows.querySelectorAll<HTMLElement>(".field-row")[fields.indexOf(f)]?.querySelector<HTMLElement>("input, textarea")?.focus();
+              },
+            },
+            "override",
+          );
+        }
+
+        return h(
+          "div",
+          { class: "field-row" },
+          h("span", { class: "fr-name" }, f),
+          badge,
+          valWrap,
+          h("div", { class: "fr-act" }, showBtn, copyBtn, scopeAction),
+        );
+      });
+
+      fieldRows.replaceChildren(...rowsEl, addRow);
+    }
+
+    function sync(): void {
+      const cur = allSaved();
+      saved = savedCellsFromCurrent(cur);
+      if (descInput.value === savedDesc) descInput.value = cur.description;
+      savedDesc = cur.description;
+
+      if (!initialScopePicked) {
+        initialScopePicked = true;
+        const scopes = allScopes();
+        const hasBase = [...saved.values()].some((x) => x.key === "*:*");
+        if (!hasBase && scopes.length > 1) activeKey = scopes[1];
+      }
+
+      drawHead();
+      drawScopeBar();
+      drawScopeAddBar();
+      drawFields();
+      drawSavebar();
+    }
+
+    descInput.addEventListener("input", drawSavebar);
+    nameInput?.addEventListener("input", drawSavebar);
+
     const el = h(
       "div",
       {},
-      labelled("Description", desc, "g-field"),
-      h("div", { class: "grid-bar" }, h("h4", {}, "Values"), showButton),
-      table,
-      h("div", { class: "addrows" }, envField, h("span", { class: "times", "aria-hidden": "true" }, "×"), contextField, addRowsButton),
-      h("div", { class: "savebar" }, sum, saveButton, discardButton, out),
+      head,
+      sharesStrip,
+      nameInput ? labelled("Name", nameInput, "f") : null,
+      labelled("Description", descInput, "f"),
+      scopeBar,
+      scopeAddBar,
+      fieldRows,
+      statusMsg,
+      savebar,
     );
     el.addEventListener("keydown", (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !saveButton.disabled) {
-        e.preventDefault();
-        saveButton.click();
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        const btn = savebar.querySelector<HTMLButtonElement>(".tbtn-primary");
+        if (btn && !btn.disabled) {
+          e.preventDefault();
+          btn.click();
+        }
       }
     });
+
     sync();
-    const baseline = () => ({ description: desc.value.trim(), fields: fields().map((f) => ({ field: f, value: eff(f, "*:*") })) });
-    return { el, sync, dirty: () => diff().changes.length > 0, baseline };
+    return {
+      el,
+      sync,
+      dirty: () => diff().changes.length > 0,
+      cleanup: clearReveals,
+    };
   }
 
-  // The one inline editor: a new secret, or every value and the description of an entry.
-  function editorEl(r: Row | null): { el: HTMLElement; grid: Grid } {
-    const name = r ? null : text("", "e.g. db");
-    const err = h("span", { class: "err", role: "status" });
-    const grid = valueGrid({
-      saved: () => current(r ? entryOf(v.entries, r.name).revisions : []),
-      done: r ? `Saved ${r.name}.` : "",
-      cancel: r ? undefined : closeEditor,
-      commit: async (changes) => {
-        const entry = r?.name ?? name!.value.trim();
-        if (!entry) {
-          name?.focus();
-          throw new Error("Name is required.");
-        }
-        const result = await run(() => write(host, u, entry, changes));
-        if (!result) return;
-        if (r) return draw();
-        editing = null;
-        const first = result.written.find((x) => x.op === "set");
-        if (first) selected = JSON.stringify([result.name, first.field, first.key]);
-        draw();
-        focusSelected();
-        say(`Saved ${result.name}.`, "ok");
-      },
+  // -------------------------------------------------------------------------
+  // Share / Request panel (Send a copy | Request values)
+
+  function openAskNew(): void {
+    if (!leave()) return;
+    confirming = null;
+    const panelEl = shareEl({
+      name: "",
+      description: "",
+      env: "",
+      context: "",
+      editableName: true,
+      canShare: false,
     });
-    let foot: HTMLElement | null = null;
-    if (r) {
-      const entry = r.name;
-      const b = h("button", { class: "tbtn danger", type: "button" }, "delete secret");
-      b.addEventListener("click", async () => {
-        if (!b.classList.contains("armed")) {
-          b.classList.add("armed");
-          b.textContent = `confirm: delete ${entry} and all its values`;
-          return;
-        }
-        b.disabled = true;
-        try {
-          if (!(await run(() => write(host, u, entry, [{ op: "delete-entry", field: "", key: "", value: "" }]).then(() => true)))) return;
-          editing = null;
-          select(null);
-          say(`Deleted ${entry} with all its values. Earlier values stay in history.`, "ok");
-        } catch (e) {
-          err.textContent = messageOf(e);
-        } finally {
-          b.disabled = false;
-        }
-      });
-      foot = h("div", { class: "e-foot" }, h("button", { class: "tbtn", type: "button", onclick: closeEditor }, h("kbd", {}, "esc"), "close"), err, h("span", { class: "grow" }), b);
-    } else {
-      // Asks someone for the values instead: the grid's any/any row as typed is the prefill; nothing is written.
-      const ask = h("button", { class: "tbtn", type: "button" }, "request values");
-      ask.addEventListener("click", () => {
-        const entry = name!.value.trim();
-        if (!entry) {
-          err.textContent = "Name is required.";
-          return name!.focus();
-        }
-        const base = grid.baseline();
-        openPanel(entry, shareEl({ name: entry, description: base.description, env: "", context: "", fields: base.fields }, false));
-      });
-      foot = h("div", { class: "e-foot" }, ask, err);
-    }
-    return { el: h("li", { class: "editor" }, h("h3", {}, r ? `> edit ${r.name}` : "> new secret"), name ? labelled("Name", name, "g-field") : null, grid.el, foot), grid };
+    setDetail({ kind: "share", name: null }, panelEl);
+    draw();
+    detailPane.querySelector<HTMLElement>("input:not([type=checkbox])")?.focus();
   }
 
-  // The share panel: share or request, who it is for, which fields, how long;
-  // then the link, once. A request may also ask for fields the row lacks.
-  function shareEl(src: ShareSource, canShare: boolean): HTMLElement {
-    const all = src.fields;
-    // A secret without named fields shares its default value and shows no choice.
-    const named = all.some((f) => f.field !== "");
-    const modes = (["share", "request"] as ShareKind[]).map((k) =>
-      h("input", { type: "radio", name: `v-mode-${inputs}`, value: k, checked: k === (canShare ? "share" : "request"), disabled: k === "share" && !canShare }),
+  function openShare(name: string, activeScopeKey = "*:*"): void {
+    if (!leave()) return;
+    confirming = null;
+    selected = foldKey(name);
+    const { env, context } = splitKey(activeScopeKey);
+    const revisions = entryOf(v.entries, name).revisions;
+    const cur = current(revisions);
+    const hasAnyValue = cur.values.size > 0;
+    const panelEl = shareEl({
+      name,
+      description: cur.description,
+      env,
+      context,
+      canShare: hasAnyValue,
+      revisions,
+    });
+    setDetail({ kind: "share", name }, panelEl);
+    draw();
+    detailPane.querySelector<HTMLElement>("input:not([type=checkbox])")?.focus();
+  }
+
+  function shareEl(src: ShareSource): HTMLElement {
+    const revList = src.revisions ?? [];
+    const cur = current(revList);
+    const scopeKeys = uniqueFold(["*:*", ...[...cur.values.values()].map((x) => x.key)]).sort(scopeOrder);
+    let selectedScope = scopeKeys.find((k) => foldKey(k) === foldKey(lookupKey(src.env, src.context))) ?? "*:*";
+
+    // Distinct normalized field names (never "").
+    const baseFieldNames = uniqueFold([...cur.values.values()].map((x) => x.field || "default")).sort(fieldOrder);
+    const extraRequested: string[] = baseFieldNames.length ? [] : ["default"];
+
+    const resolveField = (fieldName: string, env: string, context: string): string | null => {
+      const direct = resolve(revList, fieldName, env, context);
+      if (direct !== null) return direct;
+      if (foldKey(fieldName) === "default") return resolve(revList, "", env, context);
+      return null;
+    };
+
+    const initialCanShare = src.canShare && baseFieldNames.some((f) => {
+      const { env, context } = splitKey(selectedScope);
+      return resolveField(f, env, context) !== null;
+    });
+    let mode: ShareKind = initialCanShare ? "share" : "request";
+
+    const backBtn = h("button", { class: "tbtn detail-back", type: "button", onclick: closeDetail }, "← Secrets");
+    const title = h("h3", {});
+    const cancelBtn = h("button", { class: "tbtn", type: "button", onclick: () => (src.name ? openEditor(src.name) : closeDetail()) }, h("kbd", {}, "esc"), "cancel");
+    const head = h("div", { class: "detail-head" }, backBtn, title, cancelBtn);
+
+    const shareTab = h("button", { class: "mode-tab", type: "button", role: "tab" }, "Send a copy");
+    const reqTab = h("button", { class: "mode-tab", type: "button", role: "tab" }, "Request values");
+    const modeTabs = h("div", { class: "mode-tabs", role: "tablist" }, shareTab, reqTab);
+    const modeHint = h("p", { class: "e-note" });
+
+    const secretNameInput = src.editableName ? text("", "e.g. stripe_api_key") : null;
+    const descInput = src.editableName ? text(src.description, "optional note for recipient") : null;
+
+    const scopeSelect = h(
+      "select",
+      { id: `v-${++inputs}` },
+      ...scopeKeys.map((k) => h("option", { value: k, selected: foldKey(k) === foldKey(selectedScope) }, k === "*:*" ? "* base" : scopeLabel(k))),
     );
-    const kind = () => (modes[1].checked ? "request" : "share") as ShareKind;
+    const envOptInput = src.editableName ? text(src.env, "optional, e.g. prod") : null;
+    const ctxOptInput = src.editableName ? text(src.context, "optional, e.g. tenant-a") : null;
+
     const recipient = h("input", { id: `v-${++inputs}`, autocomplete: "off", spellcheck: false, placeholder: "e.g. Lars", ...notALogin });
     const expiry = h("select", { id: `v-${++inputs}` }, ...([3600, 86400, 604800] as Expiry[]).map((s) => h("option", { value: String(s), selected: s === 86400 }, EXPIRY_LABEL[s])));
-    const boxes = named ? all.map((f) => h("input", { type: "checkbox", checked: true, "aria-label": f.field || "default" })) : [];
-    const more = h("input", { id: `v-${++inputs}`, autocomplete: "off", spellcheck: false, placeholder: "field names, e.g. api_key, secret", ...notALogin });
-    const moreField = h("div", { class: "full" }, h("label", { htmlFor: more.id }, "Also ask for"), more);
-    const title = h("h3", {});
-    const note = h("p", { class: "e-note" });
+
+    const fieldChecks = new Map<string, boolean>();
+    for (const f of [...baseFieldNames, ...extraRequested]) fieldChecks.set(foldKey(f), true);
+
+    const fieldsBox = h("div", { class: "share-fields" });
+    const addFieldRow = h("div", { class: "field-add-row" });
+    const addFieldName = text("", "add field name");
+    addFieldName.setAttribute("aria-label", "Extra field name");
+    const addFieldErr = h("span", { class: "err", role: "status" });
     const err = h("span", { class: "err", role: "status" });
-    const create = h("button", { class: "tbtn tbtn-primary", type: "submit" }, "create link");
-    const cancel = h("button", { class: "tbtn", type: "button", onclick: closeEditor }, h("kbd", {}, "esc"), "cancel");
-    const scope = envContext(src) ? `Values for env ${src.env || "any"} · context ${src.context || "any"}. ` : "";
-    const setMode = () => {
-      const request = kind() === "request";
-      title.textContent = `> ${request ? "request" : "share"} ${src.name}`;
-      moreField.hidden = !request;
-      note.textContent = `${scope}${request ? "They see these values, can change or fill them, and send them back once. You review the answer before anything is saved. " : ""}The link opens only for this name. Five wrong names destroy it.`;
+    const createBtn = h("button", { class: "tbtn tbtn-primary", type: "submit" }, "Create link");
+
+    const currentEnvCtx = () => {
+      if (src.editableName) {
+        const env = envOptInput!.value.trim();
+        const context = ctxOptInput!.value.trim();
+        return { env: env === "*" ? "" : env, context: context === "*" ? "" : context };
+      }
+      return splitKey(selectedScope);
     };
-    for (const m of modes) m.addEventListener("change", setMode);
-    setMode();
+
+    function drawChecklist(): void {
+      const { env, context } = currentEnvCtx();
+      const allFields = uniqueFold([...baseFieldNames, ...extraRequested]).sort(fieldOrder);
+      const rowsEls = allFields.map((f) => {
+        const fk = foldKey(f);
+        const val = resolveField(f, env, context);
+        const hasVal = val !== null && val !== "";
+        const disabled = mode === "share" && val === null;
+        if (disabled) fieldChecks.set(fk, false);
+        const checked = fieldChecks.get(fk) ?? !disabled;
+        const box = h("input", {
+          type: "checkbox",
+          checked,
+          disabled,
+          "aria-label": f,
+          onchange: () => {
+            fieldChecks.set(fk, box.checked);
+          },
+        });
+        const statusText =
+          mode === "request"
+            ? hasVal
+              ? "pre-filled — they can check/change"
+              : "empty — they fill in"
+            : val !== null
+              ? "included"
+              : "not set in this scope";
+        return h(
+          "label",
+          { class: "share-field-row" },
+          box,
+          h("span", { class: "fr-name" }, f),
+          h("span", { class: "sf-status" }, statusText),
+        );
+      });
+      fieldsBox.replaceChildren(...rowsEls);
+    }
+
+    const commitExtraField = () => {
+      const fname = addFieldName.value.trim();
+      if (!fname) {
+        addFieldErr.textContent = "Field name is required.";
+        return addFieldName.focus();
+      }
+      if (!FIELD_RE.test(fname)) {
+        addFieldErr.textContent = "Use lowercase letters, digits, ., _, -.";
+        return addFieldName.focus();
+      }
+      const fk = foldKey(fname);
+      if (uniqueFold([...baseFieldNames, ...extraRequested]).some((x) => foldKey(x) === fk)) {
+        addFieldErr.textContent = `Field ${fname} is already listed.`;
+        return addFieldName.focus();
+      }
+      extraRequested.push(fname);
+      fieldChecks.set(fk, true);
+      addFieldName.value = "";
+      addFieldErr.textContent = "";
+      drawChecklist();
+    };
+    addFieldName.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commitExtraField();
+      }
+    });
+    addFieldRow.append(addFieldName, h("button", { class: "tbtn", type: "button", onclick: commitExtraField }, "+ add field"), addFieldErr);
+
+    function syncMode(): void {
+      const { env, context } = currentEnvCtx();
+      const canShareHere = src.canShare && baseFieldNames.some((f) => resolveField(f, env, context) !== null);
+      if (mode === "share" && !canShareHere) mode = "request";
+      shareTab.disabled = !canShareHere;
+      shareTab.setAttribute("aria-selected", String(mode === "share"));
+      reqTab.setAttribute("aria-selected", String(mode === "request"));
+      const req = mode === "request";
+      title.textContent = `> ${req ? "request" : "share"} ${src.name || "new secret"}`;
+      modeHint.textContent = req
+        ? "Ask someone to fill in or update values via a one-time encrypted link; you review their entry before saving."
+        : "Send a one-time encrypted copy of the selected fields; the link closes once opened or deleted.";
+      addFieldRow.hidden = !req;
+      drawChecklist();
+    }
+
+    shareTab.addEventListener("click", () => {
+      if (shareTab.disabled) return;
+      mode = "share";
+      syncMode();
+    });
+    reqTab.addEventListener("click", () => {
+      mode = "request";
+      syncMode();
+    });
+    scopeSelect.addEventListener("change", () => {
+      selectedScope = scopeSelect.value;
+      for (const f of baseFieldNames) {
+        const { env, context } = currentEnvCtx();
+        if (resolveField(f, env, context) !== null) fieldChecks.set(foldKey(f), true);
+      }
+      syncMode();
+    });
+
     const form = h(
       "form",
       { novalidate: true, ...notALogin },
+      modeTabs,
+      modeHint,
+      secretNameInput ? labelled("Secret name", secretNameInput, "f") : null,
+      descInput ? labelled("Purpose / description", descInput, "f") : null,
       h(
         "div",
         { class: "grid" },
-        h("div", { class: "full" }, h("label", { class: "check" }, modes[0], "Share"), h("label", { class: "check" }, modes[1], "Request")),
-        h("div", { class: "wide" }, h("label", { htmlFor: recipient.id }, "For"), recipient),
+        h("div", { class: "wide" }, h("label", { htmlFor: recipient.id }, "Recipient name"), recipient),
         h("div", {}, h("label", { htmlFor: expiry.id }, "Expires in"), expiry),
-        named ? h("div", { class: "full" }, h("label", {}, "Fields"), ...boxes.map((b, i) => h("label", { class: "check" }, b, all[i].field || "(default)"))) : null,
-        moreField,
+        src.editableName
+          ? h("div", {}, labelled("Env (optional)", envOptInput!, "f"))
+          : h("div", {}, h("label", { htmlFor: scopeSelect.id }, "Scope"), scopeSelect),
+        src.editableName ? h("div", {}, labelled("Context (optional)", ctxOptInput!, "f")) : null,
       ),
-      note,
-      h("div", { class: "e-foot" }, create, cancel, err),
+      h("div", { class: "f" }, h("label", {}, "Fields"), fieldsBox, addFieldRow),
+      h("div", { class: "e-foot" }, createBtn, err),
     );
+
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const request = kind() === "request";
-      let fields = named ? all.filter((_, i) => boxes[i].checked) : all;
-      if (request) {
-        const asked = uniqueFold(more.value.split(/[,\s]+/).filter(Boolean).map((f) => (f === "default" ? "" : f)));
-        fields = [...fields, ...asked.filter((f) => !all.some((x) => foldKey(x.field) === foldKey(f))).map((field) => ({ field, value: "" }))];
-        // Nothing to prefill and nothing asked for: the default field, empty.
-        if (!all.length && !fields.length) fields = [{ field: "", value: "" }];
+      err.textContent = "";
+      const targetName = src.editableName ? secretNameInput!.value.trim() : src.name;
+      if (!targetName) {
+        err.textContent = "Secret name is required.";
+        return secretNameInput?.focus();
       }
-      const name = normalizeShareName(recipient.value);
-      err.textContent = !name ? "Type who this is for." : !fields.length ? "Pick at least one field." : "";
-      if (err.textContent) return;
-      create.disabled = true;
+      if (src.editableName && (targetName.length > 128 || CONTROL_OR_SPACE.test(targetName) || targetName.startsWith("-"))) {
+        err.textContent = "Secret name must be 1–128 bytes with no spaces or leading '-'.";
+        return secretNameInput?.focus();
+      }
+      const { env, context } = currentEnvCtx();
+      if (!validScopePart(env) || !validScopePart(context)) {
+        err.textContent = "Env and context must not contain ':', whitespace, control chars, or '*'.";
+        return;
+      }
+      const rawRecipient = recipient.value.trim().replace(/\s+/g, " ");
+      const normalized = normalizeShareName(recipient.value);
+      if (!normalized) {
+        err.textContent = "Enter who this link is for.";
+        return recipient.focus();
+      }
+      const allFields = uniqueFold([...baseFieldNames, ...extraRequested]).sort(fieldOrder);
+      const picked: SharedField[] = [];
+      for (const f of allFields) {
+        if (!fieldChecks.get(foldKey(f))) continue;
+        const val = resolveField(f, env, context);
+        if (mode === "share" && val === null) continue;
+        // Never create field: "" in shares/requests; always use non-empty name ("default").
+        picked.push({ field: f || "default", value: val ?? "" });
+      }
+      if (!picked.length) {
+        err.textContent = "Pick at least one field.";
+        return;
+      }
+
+      createBtn.disabled = true;
       say("Creating link …");
       try {
-        const secret: SharedSecret = { name: src.name, description: src.description, fields, kind: kind() };
-        const link = await run(() => createShare(host, u, location.origin, secret, recipient.value, Number(expiry.value) as Expiry, src));
+        const secret: SharedSecret = {
+          name: targetName,
+          description: src.editableName ? descInput!.value.trim() : src.description,
+          fields: picked,
+          kind: mode,
+        };
+        const link = await run(() => createShare(host, u, location.origin, secret, recipient.value, Number(expiry.value) as Expiry, { env, context }));
         if (link === null) return;
         say("");
-        for (const m of modes) m.disabled = true;
-        form.replaceWith(createdEl(link, name));
+        form.replaceWith(createdEl(link, rawRecipient, targetName));
         await loadShares();
         draw();
-      } catch (e) {
+      } catch (e2) {
         say("");
-        err.textContent = messageOf(e);
+        err.textContent = messageOf(e2);
       } finally {
-        create.disabled = false;
+        createBtn.disabled = false;
       }
     });
-    return h("li", { class: "editor" }, title, form);
+
+    syncMode();
+    return h("div", {}, head, form);
   }
 
-  // The review of an answered request: per field the row's value next to the
-  // answer, each taken or skipped; values reach the DOM only while shown.
-  function reviewEl(s: OwnShare): HTMLElement {
-    const el = h("li", { class: "editor" }, h("h3", {}, `> review ${s.name} from ${s.recipient}`), h("p", { class: "status", role: "status" }, "Opening the answer …"));
-    void (async () => {
-      let answer: SharedAnswer | null;
-      try {
-        answer = await run(() => shareAnswer(host, s));
-      } catch (e) {
-        el.lastElementChild!.textContent = messageOf(e);
-        return;
-      }
-      if (answer) el.lastElementChild!.replaceWith(reviewForm(s, answer));
-    })();
-    return el;
-  }
-
-  function reviewForm(s: OwnShare, answer: SharedAnswer): HTMLElement {
-    const revisions = entryOf(v.entries, s.name).revisions;
-    const savedDesc = current(revisions).description;
-    type Line = { label: string; now: string | null; got: string; box: HTMLInputElement; secret: boolean; field?: string };
-    const lines: Line[] = answer.fields.map((f) => {
-      const now = resolve(revisions, f.field, s.env, s.context);
-      const box = h("input", { type: "checkbox", checked: f.value !== "" && f.value !== now, disabled: f.value === "", "aria-label": `take ${f.field || "default"}` });
-      return { label: f.field || "default", now, got: f.value, box, secret: true, field: f.field };
-    });
-    if (answer.description !== "" && answer.description !== savedDesc) {
-      const box = h("input", { type: "checkbox", checked: savedDesc === "", "aria-label": "take description" });
-      lines.push({ label: "description", now: savedDesc || null, got: answer.description, box, secret: false });
-    }
-    let shownValues = false;
-    let hideTimer: number | undefined;
-    const cell = (value: string | null, secret: boolean) =>
-      value === null ? h("span", { class: "muted" }, "(none)") : value === "" ? h("span", { class: "muted" }, "(empty)") : secret && !shownValues ? h("span", { class: "muted" }, "••••••••") : h("span", { class: "c-val" }, value);
-    const tbody = h("tbody", {});
-    const drawLines = () =>
-      tbody.replaceChildren(...lines.map((l) => h("tr", {}, h("td", { class: "g-scope" }, l.label), h("td", { class: "val", "data-label": "now" }, cell(l.now, l.secret)), h("td", { class: "val", "data-label": "answer" }, cell(l.got, l.secret)), h("td", { class: "g-act" }, h("label", { class: "check" }, l.box, "take")))));
-    drawLines();
-    const showButton = h("button", { class: "tbtn", type: "button" }, "Show values");
-    showButton.addEventListener("click", () => {
-      window.clearTimeout(hideTimer);
-      shownValues = !shownValues;
-      showButton.textContent = shownValues ? "Hide values" : "Show values";
-      if (shownValues) hideTimer = window.setTimeout(() => showButton.click(), REVEAL_S * 1000);
-      drawLines();
-    });
-    const err = h("span", { class: "err", role: "status" });
-    const take = h("button", { class: "tbtn tbtn-primary", type: "button" });
-    const count = () => {
-      const n = lines.filter((l) => l.box.checked).length;
-      take.textContent = n ? `take ${n} and close` : "close without taking";
-    };
-    for (const l of lines) l.box.addEventListener("change", count);
-    count();
-    const finish = async (task: () => Promise<void>, done: string) => {
-      take.disabled = decline.disabled = true;
-      err.textContent = "";
-      try {
-        if ((await run(() => task().then(() => true))) === null) return;
-      } catch (e) {
-        err.textContent = messageOf(e);
-        take.disabled = decline.disabled = false;
-        return;
-      }
-      window.clearTimeout(hideTimer);
-      editing = null;
-      await loadShares();
-      draw();
-      say(done, "ok");
-    };
-    take.addEventListener("click", () => {
-      const taken = lines.filter((l) => l.box.checked);
-      const fields = taken.flatMap((l) => (l.field === undefined ? [] : [{ field: l.field, value: l.got }]));
-      const description = taken.find((l) => l.field === undefined)?.got ?? null;
-      void finish(() => takeAnswer(host, u, s, fields, description), taken.length ? `Took ${taken.length} from ${s.recipient} into ${s.name}. The answer is deleted.` : "Closed. The answer is deleted.");
-    });
-    const decline = h("button", { class: "tbtn danger", type: "button" }, "decline");
-    decline.addEventListener("click", () => void finish(() => revokeShare(host, s.id), `Declined the answer from ${s.recipient}. It is deleted.`));
-    const scope = envContext(s) ? `Values for env ${s.env || "any"} · context ${s.context || "any"}. ` : "";
-    return h(
-      "div",
-      {},
-      h("div", { class: "grid-bar" }, h("h4", {}, "Answer"), showButton),
-      h("table", { class: "vgrid" }, h("thead", {}, h("tr", {}, h("th", { class: "dim" }, "Field"), h("th", { class: "dim" }, "Now"), h("th", { class: "dim" }, "Answer"), h("th", {}))), tbody),
-      h("p", { class: "e-note" }, `${scope}Nothing is saved until you take it.`),
-      h("div", { class: "e-foot" }, take, decline, h("button", { class: "tbtn", type: "button", onclick: closeEditor }, h("kbd", {}, "esc"), "close"), err),
-    );
-  }
-
-  function createdEl(link: string, name: string): HTMLElement {
-    const copyLink = h("button", { class: "tbtn tbtn-primary", type: "button" }, "copy link");
+  function createdEl(link: string, recipientName: string, secretName: string): HTMLElement {
+    const copyLink = h("button", { class: "tbtn tbtn-primary", type: "button" }, "Copy link");
     copyLink.addEventListener("click", async () => {
       try {
         await copy(link, (done) => active() && say(done ? "Clipboard cleared." : "This browser kept the link on the clipboard; Hort clears it on your next click or key press here.", done ? "ok" : "error"));
@@ -1388,15 +1934,221 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
         say(messageOf(err), "error");
       }
     });
-    const done = h("button", { class: "tbtn", type: "button", onclick: closeEditor }, h("kbd", {}, "esc"), "done");
+    const doneBtn = h(
+      "button",
+      {
+        class: "tbtn",
+        type: "button",
+        onclick: () => {
+          if (current(entryOf(v.entries, secretName).revisions).visible) openEditor(secretName);
+          else openPending(secretName);
+        },
+      },
+      h("kbd", {}, "esc"),
+      "Done",
+    );
+    return h(
+      "div",
+      { class: "link-steps" },
+      h(
+        "div",
+        { class: "link-step" },
+        h("p", {}, h("strong", {}, "1. Send link (shown only once)")),
+        h("p", { class: "c-val" }, link),
+        h("div", { class: "row-actions" }, copyLink),
+      ),
+      h(
+        "div",
+        { class: "link-step" },
+        h("p", {}, h("strong", {}, `2. Tell ${recipientName} to enter exact name: `), h("code", {}, recipientName)),
+      ),
+      h("p", { class: "e-note" }, "🔒 End-to-end encrypted in your browser. The key lives in the link #fragment + recipient name; the server sees ciphertext only, and five wrong names destroy the link."),
+      h("div", { class: "e-foot" }, doneBtn),
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Review & Pending panels
+
+  function openPending(name: string): void {
+    const listShares = activeSharesFor(name);
+    const backBtn = h("button", { class: "tbtn detail-back", type: "button", onclick: closeDetail }, "← Secrets");
+    const head = h("div", { class: "detail-head" }, backBtn, h("h3", {}, `> ${name}`), h("button", { class: "tbtn", type: "button", onclick: () => openEditor(name) }, "Add values"));
+    const nowS = Date.now() / 1000;
+    const items = listShares.map((s) =>
+      h(
+        "div",
+        { class: "field-row" },
+        h("span", { class: "fr-name" }, s.recipient),
+        h("span", { class: "fr-badge inherited" }, s.env || s.context ? scopeLabel(lookupKey(s.env, s.context)) : "base"),
+        h("span", { class: "fr-val muted" }, shareTag(s, nowS) ?? ""),
+        h(
+          "div",
+          { class: "fr-act" },
+          s.state === "answered" ? h("button", { class: "tbtn tbtn-primary", type: "button", onclick: () => openReview(s) }, "Review →") : null,
+          s.state === "open" ? h("button", { class: "tbtn danger", type: "button", onclick: () => void revoke(s) }, "Revoke") : null,
+        ),
+      ),
+    );
+    setDetail({ kind: "pending", name }, h("div", {}, head, h("div", { class: "field-rows" }, ...items)));
+    draw();
+  }
+
+  function openReview(s: OwnShare): void {
+    if (!leave()) return;
+    confirming = null;
+    selected = foldKey(s.name);
+    let hideTimer: number | undefined;
+    const backBtn = h("button", { class: "tbtn detail-back", type: "button", onclick: closeDetail }, "← Secrets");
+    const head = h("div", { class: "detail-head" }, backBtn, h("h3", {}, `> review ${s.name} from ${s.recipient}`));
+    const bodyBox = h("p", { class: "status", role: "status" }, "Opening the answer …");
+    const container = h("div", {}, head, bodyBox);
+    setDetail({ kind: "review", name: s.name, cleanup: () => window.clearTimeout(hideTimer) }, container);
+    draw();
+
+    void (async () => {
+      let answer: SharedAnswer | null;
+      try {
+        answer = await run(() => shareAnswer(host, s));
+      } catch (e) {
+        if (container.isConnected) bodyBox.textContent = messageOf(e);
+        return;
+      }
+      if (!answer || !container.isConnected) return;
+      bodyBox.replaceWith(reviewForm(s, answer, (t) => (hideTimer = t)));
+    })();
+  }
+
+  function reviewForm(s: OwnShare, answer: SharedAnswer, onTimer: (t: number | undefined) => void): HTMLElement {
+    const revisions = entryOf(v.entries, s.name).revisions;
+    const cur = current(revisions);
+    const savedDesc = cur.description;
+    type Line = { label: string; now: string | null; got: string; box: HTMLInputElement; secret: boolean; field?: string; hadLegacy?: boolean };
+
+    const lines: Line[] = answer.fields.map((f) => {
+      const targetField = f.field || "default";
+      const direct = resolve(revisions, targetField, s.env, s.context);
+      const legacy = direct === null ? resolve(revisions, "", s.env, s.context) : null;
+      const now = direct ?? legacy;
+      const box = h("input", { type: "checkbox", checked: f.value !== "" && f.value !== now, disabled: f.value === "", "aria-label": `take ${targetField}` });
+      return { label: targetField, now, got: f.value, box, secret: true, field: targetField, hadLegacy: legacy !== null };
+    });
+    if (answer.description !== "" && answer.description !== savedDesc) {
+      const box = h("input", { type: "checkbox", checked: savedDesc === "", "aria-label": "take description" });
+      lines.push({ label: "description", now: savedDesc || null, got: answer.description, box, secret: false });
+    }
+
+    let shownValues = false;
+    let hideTimer: number | undefined;
+    const cell = (value: string | null, secret: boolean) =>
+      value === null
+        ? h("span", { class: "muted" }, "(none)")
+        : value === ""
+          ? h("span", { class: "muted" }, "(empty)")
+          : secret && !shownValues
+            ? h("span", { class: "muted" }, "••••••••")
+            : h("span", { class: "c-val" }, value);
+
+    const tbody = h("tbody", {});
+    const drawLines = () =>
+      tbody.replaceChildren(
+        ...lines.map((l) =>
+          h(
+            "tr",
+            {},
+            h("td", { class: "g-scope" }, l.label),
+            h("td", { class: "val", "data-label": "current" }, cell(l.now, l.secret)),
+            h("td", { class: "val", "data-label": "answer" }, cell(l.got, l.secret)),
+            h("td", { class: "g-act" }, h("label", { class: "check" }, l.box, "Take")),
+          ),
+        ),
+      );
+    drawLines();
+
+    const showButton = h("button", { class: "tbtn", type: "button" }, "Show values");
+    showButton.addEventListener("click", () => {
+      window.clearTimeout(hideTimer);
+      shownValues = !shownValues;
+      showButton.textContent = shownValues ? "Hide values" : "Show values";
+      if (shownValues) hideTimer = window.setTimeout(() => showButton.click(), REVEAL_S * 1000);
+      onTimer(hideTimer);
+      drawLines();
+    });
+
+    const err = h("span", { class: "err", role: "status" });
+    const takeBtn = h("button", { class: "tbtn tbtn-primary", type: "button" });
+    const declineBtn = h("button", { class: "tbtn danger", type: "button" }, "Decline");
+    const cancelBtn = h("button", { class: "tbtn", type: "button", onclick: closeDetail }, h("kbd", {}, "esc"), "Close");
+
+    const updateCount = () => {
+      const n = lines.filter((l) => l.box.checked).length;
+      takeBtn.textContent = n ? `Take ${n} & close` : "Close without taking";
+    };
+    for (const l of lines) l.box.addEventListener("change", updateCount);
+    updateCount();
+
+    const finish = async (task: () => Promise<void>, doneMsg: string) => {
+      takeBtn.disabled = declineBtn.disabled = true;
+      err.textContent = "";
+      try {
+        if ((await run(() => task().then(() => true))) === null) return;
+      } catch (e) {
+        err.textContent = messageOf(e);
+        takeBtn.disabled = declineBtn.disabled = false;
+        return;
+      }
+      window.clearTimeout(hideTimer);
+      onTimer(undefined);
+      await loadShares();
+      if (current(entryOf(v.entries, s.name).revisions).visible) openEditor(s.name);
+      else clearDetail();
+      draw();
+      say(doneMsg, "ok");
+    };
+
+    takeBtn.addEventListener("click", () => {
+      const taken = lines.filter((l) => l.box.checked);
+      const fields = taken.flatMap((l) => (l.field === undefined ? [] : [{ field: l.field, value: l.got }]));
+      const description = taken.find((l) => l.field === undefined)?.got ?? null;
+      const legacyDeletes: Change[] = taken
+        .filter((l) => l.hadLegacy && l.field === "default")
+        .map(() => ({ op: "delete" as const, field: "", key: lookupKey(s.env, s.context), value: "" }));
+
+      void finish(async () => {
+        if (legacyDeletes.length) {
+          const changes: Change[] = [
+            ...fields.map((f) => ({ op: "set" as const, field: f.field, key: lookupKey(s.env, s.context), value: f.value })),
+            ...legacyDeletes,
+            ...(description !== null ? [{ op: "describe" as const, field: "", key: "", value: description }] : []),
+          ];
+          if (changes.length) await write(host, u, s.name, changes);
+          await revokeShare(host, s.id);
+        } else {
+          await takeAnswer(host, u, s, fields, description);
+        }
+      }, taken.length ? `Took ${taken.length} from ${s.recipient} into ${s.name}. The answer is deleted.` : "Closed. The answer is deleted.");
+    });
+
+    declineBtn.addEventListener("click", () => void finish(() => revokeShare(host, s.id), `Declined the answer from ${s.recipient}. It is deleted.`));
+
+    const scopeText = envContext(s) ? `Scope: ${scopeLabel(lookupKey(s.env, s.context))}. ` : "Scope: * base. ";
     return h(
       "div",
       {},
-      h("p", { class: "c-val" }, link),
-      h("p", { class: "e-note" }, "They type ", h("code", {}, name), " to open it. This link is shown only now."),
-      h("div", { class: "e-foot" }, copyLink, done),
+      h("div", { class: "grid-bar" }, h("h4", {}, "Answer"), showButton),
+      h(
+        "table",
+        { class: "vgrid" },
+        h("thead", {}, h("tr", {}, h("th", { class: "dim" }, "Field"), h("th", { class: "dim" }, "Current"), h("th", { class: "dim" }, "Answer"), h("th", { class: "dim" }, "Take"))),
+        tbody,
+      ),
+      h("p", { class: "e-note" }, `${scopeText}Nothing is saved until you take it.`),
+      h("div", { class: "e-foot" }, takeBtn, declineBtn, cancelBtn, err),
     );
   }
+
+  // -------------------------------------------------------------------------
+  // Refresh & Keyboard
 
   async function refresh(): Promise<void> {
     refreshButton.disabled = true;
@@ -1414,15 +2166,21 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     }
   }
 
-  // Esc closes the innermost open thing: confirm, editor, filter, selection.
   function close(inFilter: boolean): void {
     if (confirming) return closeConfirm();
-    if (editing) return closeEditor();
+    if (panel && (panel.kind === "share" || panel.kind === "review" || panel.kind === "pending")) {
+      if (panel.name && current(entryOf(v.entries, panel.name).revisions).visible) {
+        openEditor(panel.name);
+        return;
+      }
+      return closeDetail();
+    }
+    if (panel) return closeDetail();
     if (inFilter && filter.value) {
       filter.value = "";
       draw();
     } else if (inFilter) filter.blur();
-    else if (selected) select(null);
+    else if (selected) selectOnly(null);
   }
 
   function onKey(e: KeyboardEvent): void {
@@ -1430,50 +2188,85 @@ export async function vaultView(main: HTMLElement, host: Host): Promise<void> {
     if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
     const t = e.target as HTMLElement;
     if (t !== document.body && !root.contains(t)) return;
-    const focus: Focus = t === filter ? "filter" : t.closest(".editor") ? "editor" : t.closest("button") ? "button" : t.matches("input, textarea, select") ? "editor" : "list";
+    const focus: Focus =
+      t === filter
+        ? "filter"
+        : t.closest(".detail-pane") || t.matches("input, textarea, select")
+          ? "editor"
+          : t.closest("button")
+            ? "button"
+            : "list";
     const cmd = command(e.key, focus, confirming !== null);
     if (!cmd) return;
     e.preventDefault();
-    const i = shown.findIndex((r) => r.id === selected);
-    const sel = rowById(selected);
+    const listIds = [...shown.map((r) => r.id), ...pendingOnly];
+    const i = selected ? listIds.indexOf(selected) : -1;
+    const selRow = rowById(selected);
+
     switch (cmd) {
       case "close":
         return close(focus === "filter");
-      case "first":
-        return shown[0] ? select(shown[0].id) : undefined;
+      case "first": {
+        const firstId = listIds[0];
+        if (!firstId) return;
+        const r = rowById(firstId);
+        if (r) selectAndOpen(r.id, r.name);
+        else selectOnly(firstId);
+        focusSelected();
+        return;
+      }
       case "filter":
         filter.focus();
         return filter.select();
-      case "down":
-        return shown.length ? select(shown[Math.min(i + 1, shown.length - 1)].id) : undefined;
-      case "up":
-        return i <= 0 ? filter.focus() : select(shown[i - 1].id);
+      case "down": {
+        if (!listIds.length) return;
+        const nextId = listIds[Math.min(i + 1, listIds.length - 1)];
+        const r = rowById(nextId);
+        if (r) selectAndOpen(r.id, r.name);
+        else selectOnly(nextId);
+        focusSelected();
+        return;
+      }
+      case "up": {
+        if (i <= 0) return filter.focus();
+        const prevId = listIds[i - 1];
+        const r = rowById(prevId);
+        if (r) selectAndOpen(r.id, r.name);
+        else selectOnly(prevId);
+        focusSelected();
+        return;
+      }
       case "new":
         return openEditor(null);
+      case "ask":
+        return openAskNew();
       case "refresh":
         return void refresh();
       case "yes":
-        return void (sel && deleteGuarded(() => (sel.value === null ? removeEntry(sel) : removeValue(sel))));
-      case "all":
-        return void (sel && sel.value !== null && deleteGuarded(() => removeEntry(sel)));
+        return void (selRow && deleteGuarded(() => removeEntry(selRow.name)));
       case "no":
         return closeConfirm();
     }
-    if (!sel) return;
-    if (cmd === "edit") return openEditor(sel);
-    if (cmd === "delete") return askDelete(sel);
-    if (cmd === "share") return openShare(sel);
-    if (sel.value === null) return;
-    if (cmd === "show") toggleShow(sel);
-    else if (cmd === "copy") void copyValue(sel);
+    if (!selRow) return;
+    if (cmd === "edit" || cmd === "show") {
+      openEditor(selRow.name);
+      detailPane.querySelector<HTMLElement>(".fr-val input, .fr-val textarea, .fr-act button")?.focus();
+      return;
+    }
+    if (cmd === "delete") return askDelete(selRow.id);
+    if (cmd === "share") return openShare(selRow.name);
+    if (cmd === "copy") {
+      const val = primaryValue(selRow.name);
+      if (val) void copySecret(selRow.name, val);
+    }
   }
 
   filter.addEventListener("input", () => {
-    selected = null;
     confirming = null;
     draw();
   });
   newButton.addEventListener("click", () => openEditor(null));
+  askButton.addEventListener("click", () => openAskNew());
   refreshButton.addEventListener("click", () => void refresh());
   document.addEventListener("keydown", onKey);
 
