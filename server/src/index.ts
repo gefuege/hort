@@ -223,7 +223,7 @@ async function route(request: Request, env: Bindings): Promise<Response> {
     if (method === "GET") {
       const req = await deviceOrSession(request, url, false);
       if (req instanceof Response) return req;
-      return accountStub(env, req.accountId).listDevices(req);
+      return accountStub(env, req.accountId).listDevices(req, relyingParty(url));
     }
     return fail(405, "method not allowed");
   }
@@ -414,6 +414,7 @@ async function route(request: Request, env: Bindings): Promise<Response> {
     const res = await accountStub(env, session.accountId).logout(session);
     const cleared = new Response(res.body, res);
     cleared.headers.set("Set-Cookie", `${SESSION_COOKIE}=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Strict`);
+    cleared.headers.set("Clear-Site-Data", '"cookies", "cache"');
     return cleared;
   }
 

@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<meta name="text-scale" content="scale">
 <meta name="robots" content="noindex">
 <title>Vault – Hort</title>
 <link rel="icon" type="image/png" href="/favicon.png">
@@ -12,12 +13,19 @@
 <script type="module" src="/js/app.js"></script>
 </head>
 <body class="app-page">
+<a href="#console-main" class="skip-link">Skip to content</a>
 <header class="m-nav app-bar">
-  <a class="brand" href="/"><span class="chev">&lt;</span><img src="/img/logo.png" alt="" width="24" height="24"><span class="chev">&gt;</span>Hort</a>
-  <nav class="tabs" role="tablist" aria-label="Views"></nav>
+  <a class="brand" href="/"><span class="chev" aria-hidden="true">&lt;</span><img src="/img/logo.png" alt="" width="24" height="24"><span class="chev" aria-hidden="true">&gt;</span>Hort</a>
+  <nav class="site-nav tabs" aria-label="Primary" hidden>
+    <button class="menu-button tbtn" type="button" popovertarget="app-menu" popovertargetaction="toggle" aria-controls="app-menu">
+      <svg class="menu-ico" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg>
+      <span>Menu</span>
+    </button>
+    <ul id="app-menu" class="site-menu tab-list" popover="auto"></ul>
+  </nav>
   <div class="session" id="session"></div>
 </header>
-<main class="app-main">
+<main id="console-main" class="app-main" tabindex="-1">
   <div class="win-body"><noscript><p class="v-status status">The Hort console needs JavaScript.</p></noscript></div>
 </main>
 </body>

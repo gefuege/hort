@@ -18,8 +18,12 @@ describe("security headers (contract §8.3)", () => {
     expect(fromFile).toEqual(SECURITY_HEADERS);
   });
 
-  it("the CSP allows scripts from self and WebAssembly compilation only", () => {
+  it("the CSP allows scripts from self and WebAssembly compilation only, locks workers and Trusted Types, and denies framing", () => {
     expect(SECURITY_HEADERS["Content-Security-Policy"]).toContain("script-src 'self' 'wasm-unsafe-eval';");
+    expect(SECURITY_HEADERS["Content-Security-Policy"]).toContain("worker-src 'self';");
+    expect(SECURITY_HEADERS["Content-Security-Policy"]).toContain("require-trusted-types-for 'script';");
+    expect(SECURITY_HEADERS["Content-Security-Policy"]).toContain("trusted-types hort-worker");
+    expect(SECURITY_HEADERS["X-Frame-Options"]).toBe("DENY");
   });
 });
 
@@ -36,6 +40,25 @@ describe("assets", () => {
         expect(['<script src="/theme.js"></script>', '<script src="/home.js" defer></script>', '<script src="/invite.js" defer></script>', '<script type="module" src="/js/app.js"></script>'], file).toContain(tag);
       }
     }
+  });
+
+  it("exposes landmarks, responsive popover nav, and privacy storage disclosure", () => {
+    const index = pages["../public/index.html"];
+    expect(index).toContain('class="skip-link"');
+    expect(index).toContain('<header class="m-nav">');
+    expect(index).toContain('<nav class="site-nav" aria-label="Primary">');
+    expect(index).toContain('popovertarget="site-menu"');
+    expect(index).toContain('popover="auto"');
+    expect(index).toContain('<pre tabindex="0" role="region"');
+    expect(index).toContain("<code>");
+
+    const consoleHtml = pages["../public/console.html"];
+    expect(consoleHtml).toContain('class="skip-link"');
+    expect(consoleHtml).toContain('<nav class="site-nav tabs" aria-label="Primary"');
+    expect(consoleHtml).toContain('popovertarget="app-menu"');
+
+    const privacy = pages["../public/privacy.html"];
+    expect(privacy).toContain("hort.theme");
   });
 });
 

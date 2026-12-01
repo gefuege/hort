@@ -21,6 +21,7 @@ import {
   write,
   type Host,
 } from "../web/vault-view";
+import { createStatus, isImeComposing, type HFn } from "../web/ui";
 
 async function unlockedVault() {
   const accountId = crypto.getRandomValues(new Uint8Array(16));
@@ -328,5 +329,62 @@ describe("secondsLeft", () => {
     expect(secondsLeft(30_000, 29_001)).toBe(1);
     expect(secondsLeft(30_000, 30_000)).toBe(0);
     expect(secondsLeft(30_000, 95_000)).toBe(0);
+  });
+});
+
+describe("ui accessibility helpers", () => {
+  it("detects IME composition across standard isComposing and Safari keyCode 229", () => {
+    expect(isImeComposing({ isComposing: true, keyCode: 13 } as KeyboardEvent)).toBe(true);
+    expect(isImeComposing({ isComposing: false, keyCode: 229 } as KeyboardEvent)).toBe(true);
+    expect(isImeComposing({ isComposing: false, keyCode: 13 } as KeyboardEvent)).toBe(false);
+  });
+
+  it("separates polite status from assertive alert, hides rapid visual suffix, and deduplicates VoiceOver repeats", () => {
+    type NodeStub = {
+      tag: string;
+      attrs: Record<string, string>;
+      className: string;
+      textContent: string;
+      children: (NodeStub | string)[];
+      setAttribute: (k: string, v: string) => void;
+    };
+    const h: HFn = ((tag: string, props: Record<string, unknown> = {}, ...children: unknown[]) => {
+      const attrs: Record<string, string> = {};
+      let className = "";
+      for (const [k, v] of Object.entries(props)) {
+        if (k === "class") className = String(v);
+        else if (v !== undefined && v !== false) attrs[k] = String(v);
+      }
+      return {
+        tag,
+        attrs,
+        className,
+        textContent: "",
+        children: children as (NodeStub | string)[],
+        setAttribute(k: string, v: string) {
+          attrs[k] = v;
+        },
+      };
+    }) as unknown as HFn;
+
+    const status = createStatus(h);
+    const [polite, assertive, visual] = (status.el as unknown as NodeStub).children as NodeStub[];
+    expect(polite.attrs.role).toBe("status");
+    expect(assertive.attrs.role).toBe("alert");
+    expect(visual.attrs["aria-hidden"]).toBe("true");
+
+    status.set("Copied.", "ok", " · clears in 30s");
+    expect(polite.textContent).toBe("Copied.");
+    expect(assertive.textContent).toBe("");
+    expect(visual.textContent).toBe(" · clears in 30s");
+
+    status.set("Copied.", "ok", " · clears in 29s");
+    expect(polite.textContent).toBe("Copied.\u00A0");
+    expect(visual.textContent).toBe(" · clears in 29s");
+
+    status.set("Failed", "error");
+    expect(polite.textContent).toBe("");
+    expect(visual.textContent).toBe("");
+    expect(assertive.textContent).toBe("Failed");
   });
 });

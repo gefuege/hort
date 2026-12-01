@@ -1,9 +1,11 @@
-// Theme choice (system / light / dark) for every page. Classic script in <head>, no defer:
-// data-theme is set before first paint, so the wrong theme never flashes. The choice is
-// the only thing stored (localStorage "hort.theme"); every access is guarded.
+// Theme choice (system / light / dark) and responsive primary navbar for every page.
+// Classic script in <head>, no defer: data-theme and <meta name="color-scheme"> are
+// set before first paint so the wrong theme never flashes.
 (function () {
   var KEY = "hort.theme";
   var root = document.documentElement;
+  var mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  var renderSwitch = null;
 
   function stored() {
     try {
@@ -17,6 +19,8 @@
   function apply(choice) {
     if (choice === "system") root.removeAttribute("data-theme");
     else root.setAttribute("data-theme", choice);
+    var meta = document.querySelector('meta[name="color-scheme"]');
+    if (meta) meta.setAttribute("content", choice === "system" ? "light dark" : choice);
   }
 
   function save(choice) {
@@ -51,6 +55,73 @@
     return svg;
   }
 
+  function systemLabel() {
+    if (!mq) return "System";
+    return "System (currently " + (mq.matches ? "dark" : "light") + ")";
+  }
+
+  function setupNav(header) {
+    var menu = header.querySelector(".site-menu");
+    if (!menu) return;
+    var lastCollapsedWidth = 0;
+
+    function measure(force) {
+      var isWide = header.classList.contains("is-wide");
+      var w = header.clientWidth;
+      if (!force && !isWide && w <= lastCollapsedWidth) return;
+
+      var wasOpen = false;
+      try {
+        wasOpen = menu.hasAttribute("popover") && menu.matches(":popover-open");
+      } catch (e) {}
+
+      header.classList.add("is-measuring", "is-wide");
+      menu.removeAttribute("popover");
+      var fits = header.scrollWidth <= header.clientWidth + 1;
+      if (fits) {
+        header.classList.add("is-wide");
+        lastCollapsedWidth = 0;
+      } else {
+        header.classList.remove("is-wide");
+        menu.setAttribute("popover", "auto");
+        lastCollapsedWidth = w;
+        if (wasOpen && typeof menu.showPopover === "function") {
+          try {
+            menu.showPopover();
+          } catch (e) {}
+        }
+      }
+      requestAnimationFrame(function () {
+        header.classList.remove("is-measuring");
+      });
+    }
+
+    menu.addEventListener("click", function (e) {
+      var link = e.target && e.target.closest ? e.target.closest("a") : null;
+      if (link && menu.hasAttribute("popover") && typeof menu.hidePopover === "function") {
+        try {
+          menu.hidePopover();
+        } catch (err) {}
+      }
+    });
+
+    if (typeof ResizeObserver === "function") {
+      var ro = new ResizeObserver(function () {
+        measure(false);
+      });
+      ro.observe(header);
+      ro.observe(menu);
+    } else {
+      window.addEventListener("resize", function () {
+        measure(true);
+      });
+    }
+    window.addEventListener("hort:nav", function () {
+      measure(true);
+    });
+    measure(true);
+  }
+
   function mount() {
     var nav = document.querySelector(".m-nav");
     if (!nav) return;
@@ -62,8 +133,6 @@
       var b = document.createElement("button");
       b.type = "button";
       b.value = choice;
-      b.title = choice + " theme";
-      b.setAttribute("aria-label", choice);
       b.appendChild(icon(choice));
       b.addEventListener("click", function () {
         current = choice;
@@ -76,12 +145,28 @@
     });
     function render() {
       buttons.forEach(function (b) {
+        var label = b.value === "system" ? systemLabel() : b.value[0].toUpperCase() + b.value.slice(1) + " theme";
+        b.title = label;
+        b.setAttribute("aria-label", label);
         b.setAttribute("aria-pressed", String(b.value === current));
       });
     }
+    renderSwitch = render;
     render();
     nav.appendChild(group);
+    if (mq && typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", render);
+    }
+    setupNav(nav);
   }
+
+  window.addEventListener("storage", function (e) {
+    if (e.key === KEY || e.key === null) {
+      current = stored();
+      apply(current);
+      if (renderSwitch) renderSwitch();
+    }
+  });
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount);
   else mount();

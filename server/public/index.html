@@ -6,6 +6,7 @@
 <title>Hort – secrets for you and your agents</title>
 <meta name="description" content="Hort is an open-source secret manager for developers and their coding agents. One encrypted vault for your API keys, tokens and passwords, in the terminal and the browser. Your keys never leave your devices.">
 <meta name="color-scheme" content="light dark">
+<meta name="text-scale" content="scale">
 <link rel="icon" type="image/png" href="/favicon.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="preload" href="/fonts/geist-sans-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -14,24 +15,38 @@
 <script src="/home.js" defer></script>
 </head>
 <body>
+<a href="#content" class="skip-link">Skip to content</a>
 <svg class="glyphs" aria-hidden="true">
   <symbol id="g-laptop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="1"/><path d="M2.5 19h19l-1.6-4H4.1z"/></symbol>
   <symbol id="g-window" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1"/><path d="M3 8.5h18M6 6.3h.01M8.5 6.3h.01"/></symbol>
   <symbol id="g-term" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1"/><path d="M7 10l3 2.5L7 15M12.5 15H17"/></symbol>
   <symbol id="g-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3.2 3.4 3.2 14.6 0 18M12 3c-3.2 3.4-3.2 14.6 0 18"/></symbol>
 </svg>
-<nav class="m-nav">
-  <a class="brand" href="/"><span class="chev">&lt;</span><img src="/img/logo.png" alt="" width="28" height="28"><span class="chev">&gt;</span>Hort</a>
-  <div class="m-links"><a href="#agents">agents</a><a href="#share">share</a><a href="#security">security</a><a href="#install">install</a><a href="https://github.com/gefuege/hort">github ↗</a><a href="/vault">vault</a></div>
-</nav>
+<header class="m-nav">
+  <a class="brand" href="/"><span class="chev" aria-hidden="true">&lt;</span><img src="/img/logo.png" alt="" width="28" height="28"><span class="chev" aria-hidden="true">&gt;</span>Hort</a>
+  <nav class="site-nav" aria-label="Primary">
+    <button class="menu-button tbtn" type="button" popovertarget="site-menu" popovertargetaction="toggle" aria-controls="site-menu">
+      <svg class="menu-ico" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg>
+      <span>Menu</span>
+    </button>
+    <ul id="site-menu" class="site-menu m-links" popover="auto">
+      <li><a href="#agents">agents</a></li>
+      <li><a href="#share">share</a></li>
+      <li><a href="#security">security</a></li>
+      <li><a href="#install">install</a></li>
+      <li><a href="https://github.com/gefuege/hort">github ↗</a></li>
+      <li><a href="/vault">vault</a></li>
+    </ul>
+  </nav>
+</header>
 
-<main>
-<div class="section hero wrap">
+<main id="content" tabindex="-1">
+<section class="section hero wrap">
   <p class="eyebrow">Open source agentic secret manager · Keys stay on your devices</p>
   <div class="hero-text">
     <div class="hero-mark" aria-hidden="true"><span class="chev">&lt;</span><img src="/img/logo.png" alt="" width="64" height="64"><span class="chev">&gt;</span><span class="hero-name">Hort</span></div>
     <h1><span class="sr-only">Hort – </span>Secrets for you and your <span class="nowrap">agents.<span class="cur" aria-hidden="true"></span></span></h1>
-    <div class="win talk hero-copy"><div class="win-bar"><i></i><i></i><i></i><span>hort</span></div><div class="talk-body">
+    <div class="win talk hero-copy"><div class="win-bar"><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><span>hort</span></div><div class="talk-body">
     <p class="lede"><span class="say">hort ›</span> One encrypted vault for your API keys, tokens and passwords. You and your coding agents use it, in the terminal and in the browser. Your keys never leave your devices.</p>
     </div></div>
   </div>
@@ -40,8 +55,8 @@
     <p class="hero-note">The CLI works without an account. For sync and the web app, host Hort yourself: hort.pm is a private instance.</p>
   </div>
   <div class="win term hero-term">
-    <div class="win-bar"><i></i><i></i><i></i><span>zsh — ~/shop</span></div>
-<pre tabindex="0"><span class="t-p">$</span> hort list
+    <div class="win-bar"><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><span>zsh — ~/shop</span></div>
+<pre tabindex="0" role="region" aria-label="CLI session example"><code><span class="t-p">$</span> hort list
 <span class="t-v">openai-key</span>     <span class="t-m">OpenAI API key</span>        <span class="t-m">[env: *]</span>
 <span class="t-v">db-password</span>    <span class="t-m">PostgreSQL password</span>   <span class="t-m">[env: *, prod]</span>
 
@@ -52,10 +67,10 @@
 <span class="t-a">agent</span> › request_secret stripe
 <span class="t-p">hort</span>  › open hort.pm, type it there
 <span class="t-p">hort</span>  › stored
-<span class="t-a">agent</span> › $ hort get stripe</pre>
+<span class="t-a">agent</span> › $ hort get stripe</code></pre>
   </div>
   <div class="plat">
-    <ul class="plat-list">
+    <ul class="plat-list" role="list">
       <li><svg aria-hidden="true"><use href="#g-laptop"/></svg>macOS</li>
       <li><svg aria-hidden="true"><use href="#g-window"/></svg>Windows</li>
       <li><svg aria-hidden="true"><use href="#g-term"/></svg>Linux</li>
@@ -63,25 +78,25 @@
     </ul>
     <p class="plat-line">One vault, synced across all of them.</p>
   </div>
-</div>
+</section>
 
-<div class="section wrap" id="agents">
+<section class="section wrap" id="agents">
   <p class="sec-tag">// how it works</p>
   <div class="examples">
     <div class="example">
       <h2 class="pic-h">Your agent asks for what's missing.</h2>
-      <div class="win term"><div class="win-bar"><i></i><i></i><i></i><span>claude — ~/shop</span></div><pre tabindex="0"><span class="t-v">you</span>   › Add Stripe checkout.
+      <div class="win term"><div class="win-bar"><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><span>claude — ~/shop</span></div><pre tabindex="0" role="region" aria-label="Agent secret request example"><code><span class="t-v">you</span>   › Add Stripe checkout.
 <span class="t-a">agent</span> › No stripe keys yet.
 <span class="t-a">agent</span> › request_secret stripe
         client_id, secret
 <span class="t-p">hort</span>  › pending · hort.pm/r/…
 <span class="t-p">hort</span>  › stored
-<span class="t-a">agent</span> › $ hort get stripe</pre></div>
+<span class="t-a">agent</span> › $ hort get stripe</code></pre></div>
     </div>
     <div class="example">
       <h2 class="pic-h">You type it on hort.pm, never in the chat.</h2>
       <figure class="win mock" role="img" aria-label="Illustration: the hort.pm page for an agent's request, with the secret's name, its two fields and environment and an empty value input for each field">
-        <div class="win-bar"><i></i><i></i><i></i><span class="title">hort — request</span></div>
+        <div class="win-bar"><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><span class="title">hort — request</span></div>
         <div class="win-body" inert>
           <div class="prompt static"><span class="ps1">&gt; <span class="cmd">hort request</span></span></div>
           <section class="block">
@@ -104,7 +119,7 @@
     <div class="example" id="share">
       <h2 class="pic-h">You share one secret with one person, by link.</h2>
       <figure class="win mock" role="img" aria-label="Illustration: the share panel for stripe, for Lars, expiring in 1 day, with both fields client_id and secret ticked">
-        <div class="win-bar"><i></i><i></i><i></i><span class="title">hort — vault</span></div>
+        <div class="win-bar"><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><span class="title">hort — vault</span></div>
         <div class="win-body" inert>
           <div class="editor">
             <h3>&gt; share stripe</h3>
@@ -120,14 +135,14 @@
       </figure>
     </div>
   </div>
-  <div class="win talk strip" id="security"><div class="win-bar"><i></i><i></i><i></i><span>hort</span></div><div class="talk-body"><p><span class="say">hort ›</span> macOS, Windows, Linux and the browser, synced end-to-end encrypted. Agents reach it through the CLI and the MCP server for Claude Code and Codex. <a href="/threat-model">What Hort protects, and what it doesn't →</a></p></div></div>
-</div>
+  <div class="win talk strip" id="security"><div class="win-bar"><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><span>hort</span></div><div class="talk-body"><p><span class="say">hort ›</span> macOS, Windows, Linux and the browser, synced end-to-end encrypted. Agents reach it through the CLI and the MCP server for Claude Code and Codex. <a href="/threat-model">What Hort protects, and what it doesn't →</a></p></div></div>
+</section>
 
-<div class="section wrap" id="install">
+<section class="section wrap" id="install">
   <p class="sec-tag">// install</p>
   <h2 class="sec-h">Install it, run <code>hort init</code>.</h2>
   <div class="win term install" id="install-term">
-    <div class="win-bar"><i></i><i></i><i></i>
+    <div class="win-bar"><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i>
       <div class="tabs" role="tablist" aria-label="Operating system">
         <button type="button" class="tab" role="tab" id="os-macos" aria-controls="os-macos-panel" aria-selected="true">macOS</button>
         <button type="button" class="tab" role="tab" id="os-windows" aria-controls="os-windows-panel" aria-selected="false" tabindex="-1">Windows</button>
@@ -135,37 +150,37 @@
         <button type="button" class="tab" role="tab" id="os-npm" aria-controls="os-npm-panel" aria-selected="false" tabindex="-1">npm</button>
       </div>
     </div>
-<pre role="tabpanel" id="os-macos-panel" aria-labelledby="os-macos" tabindex="0"><span class="t-m"># Homebrew</span>
-<span class="t-p">$</span> brew install sebastian-breitzke/tap/hort</pre>
-<pre role="tabpanel" id="os-windows-panel" aria-labelledby="os-windows" tabindex="0" hidden><span class="t-m"># Scoop</span>
+<pre role="tabpanel" id="os-macos-panel" aria-labelledby="os-macos" tabindex="0"><code><span class="t-m"># Homebrew</span>
+<span class="t-p">$</span> brew install sebastian-breitzke/tap/hort</code></pre>
+<pre role="tabpanel" id="os-windows-panel" aria-labelledby="os-windows" tabindex="0" hidden><code><span class="t-m"># Scoop</span>
 <span class="t-p">&gt;</span> scoop bucket add sebastian-breitzke https://github.com/sebastian-breitzke/scoop-bucket
-<span class="t-p">&gt;</span> scoop install hort</pre>
-<pre role="tabpanel" id="os-linux-panel" aria-labelledby="os-linux" tabindex="0" hidden><span class="t-m"># npm, or a .deb, .rpm or plain binary from github.com/gefuege/hort/releases</span>
-<span class="t-p">$</span> npm install -g @s16e/hort</pre>
-<pre role="tabpanel" id="os-npm-panel" aria-labelledby="os-npm" tabindex="0" hidden><span class="t-m"># any OS with Node.js</span>
-<span class="t-p">$</span> npm install -g @s16e/hort</pre>
-<pre class="after" tabindex="0"><span class="t-m"># let your agents ask for secrets</span>
+<span class="t-p">&gt;</span> scoop install hort</code></pre>
+<pre role="tabpanel" id="os-linux-panel" aria-labelledby="os-linux" tabindex="0" hidden><code><span class="t-m"># npm, or a .deb, .rpm or plain binary from github.com/gefuege/hort/releases</span>
+<span class="t-p">$</span> npm install -g @s16e/hort</code></pre>
+<pre role="tabpanel" id="os-npm-panel" aria-labelledby="os-npm" tabindex="0" hidden><code><span class="t-m"># any OS with Node.js</span>
+<span class="t-p">$</span> npm install -g @s16e/hort</code></pre>
+<pre class="after" tabindex="0" role="region" aria-label="MCP configuration commands"><code><span class="t-m"># let your agents ask for secrets</span>
 <span class="t-p">$</span> claude mcp add hort -- hort mcp
-<span class="t-p">$</span> codex mcp add hort -- hort mcp</pre>
+<span class="t-p">$</span> codex mcp add hort -- hort mcp</code></pre>
     <p class="win-foot">Binaries, .deb and .rpm packages: <a href="https://github.com/gefuege/hort/releases">GitHub Releases</a>. Later, <code>hort update</code> keeps it current.</p>
   </div>
   <div class="cols ways">
     <div class="win talk">
-      <div class="win-bar"><i></i><i></i><i></i><h3>You have an invitation</h3></div><div class="talk-body">
+      <div class="win-bar"><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><h3>You have an invitation</h3></div><div class="talk-body">
       <ul>
         <li><strong>Open your invite link.</strong> It shows your command: <code class="nowrap">hort init --invite &lt;code&gt;</code></li>
         <li><strong>Run it</strong> and set a passphrase. Your vault syncs through hort.pm, and <a href="/vault">the web app</a> opens with a passkey.</li>
       </ul>
     </div></div>
     <div class="win talk">
-      <div class="win-bar"><i></i><i></i><i></i><h3>No invitation</h3></div><div class="talk-body">
+      <div class="win-bar"><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><h3>No invitation</h3></div><div class="talk-body">
       <ul>
         <li><strong>Local only:</strong> <code>hort init</code> works without an account.</li>
         <li><strong>Host Hort yourself</strong> for sync and the web app: <a href="https://github.com/gefuege/hort/blob/main/docs/self-hosting.md">self-hosting guide</a>. Or tell your agent: “Set up Hort for me with <a href="/self-host.md">hort.pm/self-host.md</a>.”</li>
       </ul>
     </div></div>
   </div>
-</div>
+</section>
 </main>
 
 <footer class="m-footer">

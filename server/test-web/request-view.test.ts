@@ -204,11 +204,16 @@ describe("requestView DOM behavior", () => {
     const firstInput = dom.walk(main, (e) => e.id === "f-value-0")[0];
     const secondInput = dom.walk(main, (e) => e.id === "f-value-1")[0];
     const secondMulti = dom.walk(main, (e) => e.id === "f-value-multi-1")[0];
+    const secondLabel = dom.walk(main, (e) => e.tag === "label" && e.htmlFor === "f-value-1")[0];
+    expect(secondLabel.id).toBe("f-label-1");
+    expect(secondMulti.attrs["aria-labelledby"]).toBe("f-label-1");
     const showButtons = dom.walk(main, (e) => e.tag === "button" && dom.textOf(e) === "show");
+    expect(showButtons[0].attrs["aria-label"]).toBe("show client_id");
     expect(firstInput.type).toBe("password");
     showButtons[0].click();
     expect(firstInput.type).toBe("text");
     expect(showButtons[0].textContent).toBe("hide");
+    expect(showButtons[0].attrs["aria-label"]).toBe("hide client_id");
 
     // Multi-line toggle moves typed text to textarea and hides the password-field show button.
     firstInput.value = "new-cid";

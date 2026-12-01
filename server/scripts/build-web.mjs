@@ -3,7 +3,7 @@
 // `wrangler dev` and `wrangler deploy` (build.command in wrangler.jsonc).
 // The vendored Argon2id build must match its pinned SHA-256, or nothing is built.
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { build } from "esbuild";
 
 // hash-wasm 4.12.0, dist/argon2.umd.min.js from the npm tarball, renamed to .cjs so the bundler treats the UMD as CommonJS
@@ -20,10 +20,13 @@ for (const [file, expected] of Object.entries(VENDORED)) {
   }
 }
 
+rmSync(new URL("../public/js", import.meta.url), { recursive: true, force: true });
+
 await build({
-  entryPoints: ["web/app.ts"],
-  outfile: "public/js/app.js",
+  entryPoints: { app: "web/app.ts", "argon2-worker": "web/argon2-worker.ts" },
+  outdir: "public/js",
   bundle: true,
+  splitting: true,
   format: "esm",
   target: "es2022",
   legalComments: "inline",

@@ -2,7 +2,6 @@
 // spec/vectors is the byte authority; test-web/vault-core.test.ts runs every
 // vector and reduction fixture against this module. Byte encodings shared with
 // the Worker come from src/wire.ts, so both sides use one implementation.
-import { argon2id } from "./argon2";
 import {
   accountIdDecode,
   accountIdEncode,
@@ -76,6 +75,7 @@ export async function deriveAccountKeys(vk: Uint8Array, accountId: Uint8Array): 
 }
 
 export async function argonOutput(passphrase: string, salt: Uint8Array, p: ArgonParams): Promise<Uint8Array> {
+  const { argon2id } = await import("./argon2");
   return argon2id(utf8.encode(passphrase.normalize("NFC")), salt, p);
 }
 

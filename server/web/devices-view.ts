@@ -2,6 +2,7 @@
 // inline revoke. GET /devices moves the server's visit time to now, so the
 // view loads the listing once and marks revoked rows in place.
 import { formatTime } from "./format-time";
+import { createStatus, isImeComposing } from "./ui";
 
 type Child = Node | string | null | false | undefined;
 
@@ -12,14 +13,32 @@ export type Host = {
   ok: <T>(res: Response) => Promise<T>;
   // The server refused the session: renders passkey sign-in into `into`.
   login: (into: HTMLElement) => void;
+  addPasskey?: () => void;
 };
 
 type Item = { id: string; created_at: number; revoked_at: number | null };
 type Device = Item & { name: string; last_seen_at: number | null };
-type Passkey = Item & { prf: boolean; last_used_at: number | null };
-export type Listing = { devices: Device[]; passkeys: Passkey[]; last_visit_at?: number | null };
+type Passkey = Item & { credential_id?: string; prf: boolean; last_used_at: number | null };
+export type Listing = { devices: Device[]; passkeys: Passkey[]; last_visit_at?: number | null; rp_id?: string; user_id?: string };
 
 const time = (t: number | null) => (t === null ? "never" : formatTime(t * 1000));
+
+const isValidBase64Url = (v: unknown): v is string =>
+  typeof v === "string" && v.length > 0 && v.length % 4 !== 1 && /^[A-Za-z0-9_-]+$/.test(v);
+
+async function syncAcceptedCredentials(list: Listing): Promise<void> {
+  const pkc = (globalThis as { PublicKeyCredential?: { signalAllAcceptedCredentials?: (opts: { rpId: string; userId: string; allAcceptedCredentialIds: string[] }) => Promise<void> } }).PublicKeyCredential;
+  if (!pkc?.signalAllAcceptedCredentials) return;
+  const rpId = list.rp_id;
+  const userId = list.user_id;
+  const activeIds = list.passkeys.filter((p) => p.revoked_at === null).map((p) => p.credential_id).filter(isValidBase64Url);
+  if (!rpId || !isValidBase64Url(userId)) return;
+  try {
+    await pkc.signalAllAcceptedCredentials({ rpId, userId, allAcceptedCredentialIds: activeIds });
+  } catch (err) {
+    console.warn("signalAllAcceptedCredentials sync warning:", err);
+  }
+}
 
 // What changed since the previous visit of this account's sessions.
 export function notices(list: Listing): string[] {
@@ -41,7 +60,7 @@ type Row = { kind: "device" | "passkey"; item: Device | Passkey; label: string; 
 
 export async function devicesView(body: HTMLElement, host: Host): Promise<void> {
   const { h } = host;
-  body.append(h("p", { class: "v-status status", role: "status" }, "Loading devices …"));
+  body.append(h("p", { class: "v-status status" }, "Loading devices …"));
   const res = await host.api("GET", "/api/v1/devices");
   if (!body.isConnected) return;
   if (res.status === 401 || res.status === 409) {
@@ -51,6 +70,7 @@ export async function devicesView(body: HTMLElement, host: Host): Promise<void> 
   }
   const list = await host.ok<Listing>(res);
   if (!body.isConnected) return;
+  void syncAcceptedCredentials(list);
 
   const all: Row[] = [
     ...list.devices.map((d): Row => ({ kind: "device", item: d, label: `device “${d.name}”`, cells: [d.name, time(d.created_at), time(d.last_seen_at)] })),
@@ -60,19 +80,29 @@ export async function devicesView(body: HTMLElement, host: Host): Promise<void> 
   let selected: Row | null = null;
   let confirming: Row | null = null;
   let busy = false;
+  let canCreatePasskey = Boolean(host.addPasskey && (globalThis as { PublicKeyCredential?: unknown }).PublicKeyCredential);
 
-  const filter = h("input", { id: "devices-filter", type: "search", placeholder: "filter devices and passkeys …", autocomplete: "off", spellcheck: false, "aria-label": "Filter devices and passkeys" });
+  const filter = h("input", {
+    id: "devices-filter",
+    name: "devices_filter",
+    type: "search",
+    placeholder: "filter devices and passkeys …",
+    autocomplete: "off",
+    autocorrect: "off",
+    autocapitalize: "none",
+    spellcheck: false,
+    enterkeyhint: "search",
+    "aria-label": "Filter devices and passkeys",
+  });
   const groups = h("div", {});
-  const statusLine = h("p", { class: "v-status status", role: "status", "aria-live": "polite" });
-  const say = (text: string, kind?: "error" | "ok") => {
-    statusLine.textContent = text;
-    statusLine.className = `v-status status${kind ? ` status-${kind}` : ""}`;
-  };
+  const out = createStatus(h);
+  const say = (text: string, kind?: "error" | "ok") => out.set(text, kind);
   const changes = notices(list);
   const root = h(
     "div",
     { class: "console-view" },
-    h("div", { class: "prompt" }, h("label", { class: "ps1", htmlFor: filter.id }, "> ", h("span", { class: "cmd" }, "hort devices")), filter),
+    h("h1", { class: "visually-hidden", tabIndex: -1 }, "Devices and passkeys"),
+    h("search", { class: "prompt" }, h("label", { class: "ps1", htmlFor: filter.id }, "> ", h("span", { class: "cmd" }, "hort devices")), filter),
     changes.length ? h("div", { class: "notice", role: "note" }, h("p", {}, `Since your last visit: ${changes.join("; ")}.`)) : null,
     groups,
     h(
@@ -83,7 +113,7 @@ export async function devicesView(body: HTMLElement, host: Host): Promise<void> 
     h(
       "div",
       { class: "foot" },
-      statusLine,
+      out.el,
       h("div", { class: "hints", "aria-label": "Keyboard shortcuts" }, ...[["/", "filter"], ["↑ ↓", "select"], ["d", "revoke"], ["esc", "close"], ["g v·d·a", "switch"], ["?", "help"]].map(([k, what]) => h("span", {}, h("kbd", {}, k), what))),
     ),
   );
@@ -94,15 +124,19 @@ export async function devicesView(body: HTMLElement, host: Host): Promise<void> 
     const labels = r.kind === "device" ? ["", "added", "seen"] : ["", "unlocks vault", "added", "used"];
     li.append(h("span", { class: "key" }, ...r.cells.map((c, i) => h("span", i === 0 ? { class: "c-name" } : { class: "c-m", "data-l": labels[i] }, c))));
     if (confirming === r) {
-      const no = h("button", { class: "no", type: "button", onclick: () => closeConfirm() }, h("u", {}, "n"), " keep");
-      const yes = h("button", { class: "yes", type: "button", onclick: () => void revoke(r) }, h("u", {}, "y"), " revoke");
+      const no = h("button", { class: "no", type: "button", "aria-label": `keep ${r.label}`, onclick: () => closeConfirm() }, h("u", { "aria-hidden": "true" }, "n"), " keep");
+      const yes = h("button", { class: "yes", type: "button", "aria-label": `revoke ${r.label}`, onclick: () => void revoke(r) }, h("u", { "aria-hidden": "true" }, "y"), " revoke");
       li.append(h("span", { class: "confirm" }, h("span", { class: "q" }, `revoke ${r.label}? It loses access to this account's server.`), no, yes));
     } else if (r.item.revoked_at !== null) {
       li.append(h("span", { class: "c-state revoked" }, `revoked ${time(r.item.revoked_at)}`));
     } else {
       li.append(
         h("span", { class: "c-state" }, "active"),
-        h("span", { class: "act" }, h("button", { class: "danger", type: "button", onclick: () => askRevoke(r) }, h("u", {}, "d"), " revoke")),
+        h(
+          "span",
+          { class: "act" },
+          h("button", { class: "danger", type: "button", "aria-label": `revoke ${r.label}`, onclick: () => askRevoke(r) }, h("u", { "aria-hidden": "true" }, "d"), " revoke"),
+        ),
       );
     }
     li.addEventListener("click", (e) => {
@@ -121,12 +155,16 @@ export async function devicesView(body: HTMLElement, host: Host): Promise<void> 
     const rows = shown.filter((r) => r.kind === kind);
     const activeCount = all.filter((r) => r.kind === kind && r.item.revoked_at === null).length;
     const tabbable = selected ?? shown[0];
+    const addBtn =
+      kind === "passkey" && canCreatePasskey && host.addPasskey
+        ? h("button", { class: "tbtn", type: "button", onclick: () => host.addPasskey?.() }, "+ Register passkey")
+        : null;
     return [
-      h("p", { class: "group-h" }, `// ${kind === "device" ? "devices" : "passkeys"} · ${activeCount} active`),
+      h("div", { class: "group-bar" }, h("h2", { class: "group-h" }, `// ${kind === "device" ? "devices" : "passkeys"} · ${activeCount} active`), addBtn),
       h("div", { class: `v-cols ${kind === "device" ? "d-cols" : "p-cols"}`, "aria-hidden": "true" }, ...cols.map((c) => h("span", {}, c))),
       h(
         "ul",
-        { class: `v-list ${kind === "device" ? "d-list" : "p-list"}`, "aria-label": kind === "device" ? "Devices" : "Passkeys" },
+        { class: `v-list ${kind === "device" ? "d-list" : "p-list"}`, role: "list", "aria-label": kind === "device" ? "Devices" : "Passkeys" },
         ...(rows.length ? rows.map((r) => rowEl(r, r === tabbable)) : [h("li", { class: "empty" }, h("p", {}, ...empty))]),
       ),
     ];
@@ -169,6 +207,7 @@ export async function devicesView(body: HTMLElement, host: Host): Promise<void> 
       await host.ok(await host.api("DELETE", `/api/v1/devices/${r.item.id}`));
       if (!active()) return;
       r.item.revoked_at = Math.floor(Date.now() / 1000);
+      if (r.kind === "passkey") void syncAcceptedCredentials(list);
       confirming = null;
       draw();
       focusSelected();
@@ -189,7 +228,11 @@ export async function devicesView(body: HTMLElement, host: Host): Promise<void> 
     const key = e.key;
     if (t === filter) {
       if (key === "Escape") filter.value ? ((filter.value = ""), draw()) : filter.blur();
-      else if ((key === "ArrowDown" || key === "Enter") && shown[0]) select(shown[0]);
+      else if (key === "Enter") {
+        e.preventDefault();
+        if (!isImeComposing(e) && shown[0]) select(shown[0]);
+        return;
+      } else if (key === "ArrowDown" && shown[0]) select(shown[0]);
       else return;
       return e.preventDefault();
     }
@@ -217,4 +260,19 @@ export async function devicesView(body: HTMLElement, host: Host): Promise<void> 
   document.addEventListener("keydown", onKey);
   body.replaceChildren(root);
   draw();
+
+  const pkc = (globalThis as { PublicKeyCredential?: { getClientCapabilities?: () => Promise<Record<string, boolean | undefined>> } }).PublicKeyCredential;
+  if (host.addPasskey && pkc?.getClientCapabilities) {
+    void pkc
+      .getClientCapabilities()
+      .then((caps) => {
+        if (!active()) return;
+        const supported = caps.passkeyPlatformAuthenticator !== false || caps.hybridTransport !== false || caps.userVerifyingPlatformAuthenticator !== false;
+        if (supported !== canCreatePasskey) {
+          canCreatePasskey = supported;
+          draw();
+        }
+      })
+      .catch(() => undefined);
+  }
 }

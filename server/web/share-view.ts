@@ -7,6 +7,7 @@
 import { b64Decode, b64Encode, b64urlDecode } from "../src/wire";
 import { notALogin } from "./not-a-login";
 import { deriveShareKeys, formatShareLink, normalizeShareName, openShare, sealShareAnswer, SHARE_LINK_KEY_BYTES, type SharedAnswer, type SharedSecret, type ShareKeys } from "./share-core";
+import { confirmDialog, createStatus, setFieldInvalid, wrapGrowableTextarea, type ConfirmOptions } from "./ui";
 import { current, entryOf, lookupKey } from "./vault-core";
 import { CLIPBOARD_S, copy, pull, REVEAL_S, SignInRequired, write, type Change, type Unlocked } from "./vault-view";
 
@@ -22,6 +23,7 @@ export type Host = {
   unlocked: () => Unlocked | null;
   // The server no longer accepts the session.
   sessionLost: () => void;
+  confirm?: (opts: ConfirmOptions) => Promise<boolean>;
 };
 
 export const SHARE_PATH = /^\/s\/([0-9a-f]{32})$/;
@@ -87,29 +89,38 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
   const id = SHARE_PATH.exec(path)![1];
   const linkKey = b64urlDecode(location.hash.slice(1));
   const body = h("div");
-  const line = h("p", { class: "v-status status", role: "status", "aria-live": "polite" });
-  const say = (text: string, kind?: "error" | "ok") => {
-    line.textContent = text;
-    line.className = `v-status status${kind ? ` status-${kind}` : ""}`;
-  };
+  const out = createStatus(h);
+  const say = (text: string, kind?: "error" | "ok") => out.set(text, kind);
   const root = h(
     "div",
     { class: "console-view" },
     h("div", { class: "prompt static" }, h("span", { class: "ps1" }, "> ", h("span", { class: "cmd" }, "hort take"))),
     body,
-    h("div", { class: "foot" }, line),
+    h("div", { class: "foot" }, out.el),
   );
   main.append(root);
 
-  const end = (title: string, text: string) => body.replaceChildren(h("section", { class: "block lead" }, h("h3", {}, title), h("p", { class: "ink" }, text)));
+  const end = (title: string, text: string) => body.replaceChildren(h("section", { class: "block lead" }, h("h1", { class: "view-title", tabIndex: -1 }, title), h("p", { class: "ink" }, text)));
   if (!linkKey || linkKey.length !== SHARE_LINK_KEY_BYTES) return end("> link closed", GONE);
 
-  const input = h("input", { id: "f-share-name", autocomplete: "off", spellcheck: false, autocapitalize: "off", ...notALogin });
+  const input = h("input", {
+    id: "f-share-name",
+    name: "recipient_name",
+    autocomplete: "off",
+    autocorrect: "off",
+    spellcheck: false,
+    autocapitalize: "none",
+    enterkeyhint: "done",
+    required: true,
+    "aria-describedby": "f-share-name-hint",
+    ...notALogin,
+  });
+  input.addEventListener("input", () => setFieldInvalid(input, false));
   const openButton = h("button", { class: "tbtn tbtn-primary tbtn-big", type: "submit" }, h("kbd", {}, "⏎"), "open");
   const form = h(
     "form",
-    notALogin,
-    h("div", { class: "f" }, h("label", { htmlFor: input.id }, "Your name"), input, h("p", { class: "hint" }, "Five wrong names permanently destroy the link.")),
+    { novalidate: true, ...notALogin },
+    h("div", { class: "f" }, h("label", { htmlFor: input.id }, "Your name"), input, h("p", { id: "f-share-name-hint", class: "hint" }, "Five wrong names permanently destroy the link.")),
     h("div", { class: "row-actions" }, openButton),
   );
   const gateTrust = h(
@@ -126,7 +137,11 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
   );
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (normalizeShareName(input.value) === "") return say("Type your name.", "error");
+    if (normalizeShareName(input.value) === "") {
+      setFieldInvalid(input, true);
+      input.focus();
+      return say("Type your name.", "error");
+    }
     openButton.disabled = true;
     say("Opening …");
     try {
@@ -137,6 +152,7 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
         return end("> link closed", GONE);
       }
       if (opened.kind === "wrong") {
+        setFieldInvalid(input, true);
         say(`That's not who this is for. ${opened.triesLeft} ${opened.triesLeft === 1 ? "try" : "tries"} left.`, "error");
         return input.select();
       }
@@ -153,7 +169,7 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
     h(
       "section",
       { class: "block lead" },
-      h("h3", {}, "> encrypted credential link"),
+      h("h1", { class: "view-title", tabIndex: -1 }, "> encrypted credential link"),
       h("p", { class: "ink" }, "Someone sent you a one-time Hort link — either to share credentials with you or to ask you for them. Enter the name the sender told you to unlock it."),
       form,
       gateTrust,
@@ -161,8 +177,8 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
   );
   input.focus();
 
-  function copyButton(label: string, value: () => string, what: string): HTMLButtonElement {
-    const b = h("button", { class: "tbtn", type: "button" }, label);
+  function copyButton(label: string, value: () => string, what: string, ariaLabel?: string): HTMLButtonElement {
+    const b = h("button", { class: "tbtn", type: "button", ...(ariaLabel ? { "aria-label": ariaLabel } : {}) }, label);
     b.addEventListener("click", async () => {
       try {
         await copy(value(), (done) => root.isConnected && say(done ? "Clipboard cleared." : "This browser kept it on the clipboard; Hort clears it on your next click or key press here.", done ? "ok" : "error"));
@@ -178,7 +194,10 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
   function removeButton(label: string, token: Uint8Array, done: (deleted: boolean) => void, cls = "tbtn danger"): HTMLButtonElement {
     const remove = h("button", { class: cls, type: "button" }, label);
     remove.addEventListener("click", async () => {
-      if (!confirm("Delete for everyone?")) return;
+      const okDelete = await (host.confirm
+        ? host.confirm({ title: "Delete link for everyone?", body: "The link will stop opening for anyone who holds it.", cancelLabel: "Keep link", confirmLabel: "Delete link", danger: true })
+        : confirmDialog(h, { title: "Delete link for everyone?", body: "The link will stop opening for anyone who holds it.", cancelLabel: "Keep link", confirmLabel: "Delete link", danger: true }));
+      if (!okDelete) return;
       remove.disabled = true;
       try {
         done(await deleteShared(send, id, token));
@@ -198,7 +217,7 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
       const prefilled = f.value !== "";
       const multiline = f.value.includes("\n");
       const idAttr = `f-answer-${i}`;
-      const showBtn = h("button", { class: "tbtn", type: "button", "aria-pressed": "false" }, "show");
+      const showBtn = h("button", { class: "tbtn", type: "button", "aria-pressed": "false", "aria-label": `show ${labelText}` }, "show");
       let shown = false;
 
       let getValue: () => string;
@@ -207,28 +226,33 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
 
       if (multiline) {
         const mask = h("span", { class: "muted" }, "•••••••• (multi-line)");
-        const area = h("textarea", { id: idAttr, rows: Math.min(10, Math.max(3, f.value.split("\n").length)), value: f.value, placeholder: "empty", autocomplete: "off", hidden: true, ...notALogin });
+        const area = h("textarea", { id: idAttr, name: `answer_${i}`, rows: Math.min(10, Math.max(3, f.value.split("\n").length)), value: f.value, placeholder: "empty", autocomplete: "off", hidden: true, ...notALogin });
         area.spellcheck = false;
+        const areaWrap = wrapGrowableTextarea(h, area);
+        if (areaWrap !== area) areaWrap.hidden = true;
         showBtn.addEventListener("click", () => {
           shown = !shown;
           mask.hidden = shown;
           area.hidden = !shown;
+          if (areaWrap !== area) areaWrap.hidden = !shown;
           showBtn.textContent = shown ? "hide" : "show";
           showBtn.setAttribute("aria-pressed", String(shown));
+          showBtn.setAttribute("aria-label", `${shown ? "hide" : "show"} ${labelText}`);
           if (shown) area.focus();
         });
         getValue = () => area.value;
         clearValue = () => {
           area.value = "";
         };
-        wrapChildren = [mask, area, showBtn];
+        wrapChildren = [mask, areaWrap, showBtn];
       } else {
-        const fieldInput = h("input", { id: idAttr, type: "password", value: f.value, placeholder: "empty", autocomplete: "off", spellcheck: false, autocapitalize: "off", ...notALogin });
+        const fieldInput = h("input", { id: idAttr, name: `answer_${i}`, type: "password", value: f.value, placeholder: "empty", autocomplete: "off", autocorrect: "off", spellcheck: false, autocapitalize: "none", ...notALogin });
         showBtn.addEventListener("click", () => {
           shown = !shown;
           fieldInput.type = shown ? "text" : "password";
           showBtn.textContent = shown ? "hide" : "show";
           showBtn.setAttribute("aria-pressed", String(shown));
+          showBtn.setAttribute("aria-label", `${shown ? "hide" : "show"} ${labelText}`);
         });
         getValue = () => fieldInput.value;
         clearValue = () => {
@@ -304,7 +328,7 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
     );
 
     body.replaceChildren(
-      h("section", { class: "block lead" }, h("h3", {}, "> credentials requested from you"), facts, guide, form, trust),
+      h("section", { class: "block lead" }, h("h1", { class: "view-title", tabIndex: -1 }, "> credentials requested from you"), facts, guide, form, trust),
     );
   }
 
@@ -335,14 +359,16 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
         value.textContent = "••••••••";
         show.textContent = "show";
         show.setAttribute("aria-pressed", "false");
+        show.setAttribute("aria-label", `show ${label}`);
       };
-      const show = h("button", { class: "tbtn", type: "button", "aria-pressed": "false" }, "show");
+      const show = h("button", { class: "tbtn", type: "button", "aria-pressed": "false", "aria-label": `show ${label}` }, "show");
       show.addEventListener("click", () => {
         if (show.textContent === "hide") return hide();
         value.className = "c-val";
         value.textContent = f.value === "" ? "(empty)" : f.value;
         show.textContent = "hide";
         show.setAttribute("aria-pressed", "true");
+        show.setAttribute("aria-label", `hide ${label}`);
         timer = window.setTimeout(hide, REVEAL_S * 1000);
         timers.push(timer);
       });
@@ -350,7 +376,7 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
         "div",
         { class: "field-card" },
         h("div", { class: "fc-head" }, h("span", { class: "fc-name" }, label)),
-        h("div", { class: "fc-input-wrap" }, value, show, copyButton("copy", () => f.value, label)),
+        h("div", { class: "fc-input-wrap" }, value, show, copyButton("copy", () => f.value, label, `copy ${label}`)),
       );
     });
 
@@ -376,18 +402,37 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
     const u = host.unlocked();
     let save: HTMLElement | null = null;
     if (u) {
-      const name = h("input", { id: "f-save-name", autocomplete: "off", spellcheck: false, value: s.name, ...notALogin });
+      const name = h("input", {
+        id: "f-save-name",
+        name: "save_name",
+        autocomplete: "off",
+        autocorrect: "off",
+        spellcheck: false,
+        autocapitalize: "none",
+        enterkeyhint: "done",
+        required: true,
+        "aria-describedby": "f-save-name-hint",
+        value: s.name,
+        ...notALogin,
+      });
+      name.addEventListener("input", () => setFieldInvalid(name, false));
       const saveButton = h("button", { class: "tbtn", type: "submit" }, "Save to my vault");
       save = h(
         "form",
-        notALogin,
-        h("div", { class: "f" }, h("label", { htmlFor: name.id }, "Save as"), name, h("p", { class: "hint" }, "A secret of that name in your vault is never overwritten.")),
+        { novalidate: true, ...notALogin },
+        h("div", { class: "f" }, h("label", { htmlFor: name.id }, "Save as"), name, h("p", { id: "f-save-name-hint", class: "hint" }, "A secret of that name in your vault is never overwritten.")),
         h("div", { class: "row-actions" }, saveButton),
       );
       const form = save;
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
         const as = name.value.trim();
+        if (!as) {
+          setFieldInvalid(name, true);
+          name.focus();
+          say("Secret name is required.", "error");
+          return;
+        }
         saveButton.disabled = true;
         say("Saving …");
         try {
@@ -397,6 +442,7 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
             host.sessionLost();
             form.remove();
           }
+          setFieldInvalid(name, true);
           say(messageOf(err), "error");
           saveButton.disabled = false;
           return;
@@ -417,7 +463,7 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
       h(
         "section",
         { class: "block lead" },
-        h("h3", {}, "> credentials shared with you"),
+        h("h1", { class: "view-title", tabIndex: -1 }, "> credentials shared with you"),
         facts,
         guide,
         ...cards,
@@ -426,6 +472,6 @@ export function shareView(main: HTMLElement, host: Host, path: string): void {
         trust,
       ),
     );
-    if (save) body.append(h("section", { class: "block" }, h("h3", {}, "> save to my vault"), save));
+    if (save) body.append(h("section", { class: "block" }, h("h2", {}, "> save to my vault"), save));
   }
 }

@@ -44,6 +44,7 @@ import { REQUEST_PATH, requestView } from "./request-view";
 import { SHARE_PATH, shareView } from "./share-view";
 import { forgetVault, vaultView } from "./vault-view";
 import { devicesView } from "./devices-view";
+import { confirmDialog, createStatus, setFieldInvalid, type StatusOut } from "./ui";
 
 // ---------------------------------------------------------------------------
 // State, memory only
@@ -192,24 +193,42 @@ function add(el: HTMLElement, ...children: Child[]): void {
 
 function field(label: string, input: HTMLInputElement | HTMLTextAreaElement, hint?: string, cls?: string): HTMLElement {
   input.id ||= `f-${label.toLowerCase().replace(/\W+/g, "-")}`;
-  return h("div", { class: cls ? `f ${cls}` : "f" }, h("label", { htmlFor: input.id }, label), input, hint ? h("p", { class: "hint" }, hint) : null);
+  const hintId = hint ? `${input.id}-hint` : undefined;
+  if (hintId) {
+    const prev = input.getAttribute("aria-describedby");
+    input.setAttribute("aria-describedby", prev ? `${prev} ${hintId}` : hintId);
+  }
+  input.addEventListener("input", () => setFieldInvalid(input, false));
+  return h("div", { class: cls ? `f ${cls}` : "f" }, h("label", { htmlFor: input.id }, label), input, hint ? h("p", { id: hintId, class: "hint" }, hint) : null);
+}
+
+function passwordField(label: string, input: HTMLInputElement, hint?: string, cls?: string): HTMLElement {
+  input.id ||= `f-${label.toLowerCase().replace(/\W+/g, "-")}`;
+  const toggle = h("button", { class: "tbtn pw-toggle", type: "button", "aria-pressed": "false", "aria-label": `Show ${label.toLowerCase()}` }, "Show");
+  toggle.addEventListener("click", () => {
+    const shown = input.type === "password";
+    input.type = shown ? "text" : "password";
+    toggle.textContent = shown ? "Hide" : "Show";
+    toggle.setAttribute("aria-pressed", String(shown));
+    toggle.setAttribute("aria-label", `${shown ? "Hide" : "Show"} ${label.toLowerCase()}`);
+  });
+  const hintId = hint ? `${input.id}-hint` : undefined;
+  if (hintId) input.setAttribute("aria-describedby", hintId);
+  input.addEventListener("input", () => setFieldInvalid(input, false));
+  return h(
+    "div",
+    { class: cls ? `f ${cls}` : "f" },
+    h("label", { htmlFor: input.id }, label),
+    h("div", { class: "fc-input-wrap" }, input, toggle),
+    hint ? h("p", { id: hintId, class: "hint" }, hint) : null,
+  );
 }
 
 // The status line at the foot of a view; `inline` is a status line inside a block.
-function status(inline = false): { el: HTMLElement; set: (text: string, kind?: "error" | "ok") => void } {
-  const base = inline ? "status" : "v-status status";
-  const el = h("p", { class: base, role: "status", "aria-live": "polite" });
-  return {
-    el,
-    set(text, kind) {
-      el.textContent = text;
-      el.className = `${base}${kind ? ` status-${kind}` : ""}`;
-    },
-  };
-}
+const status = (inline = false): StatusOut => createStatus(h, inline);
 
 // Runs a button action with the button disabled and errors shown in place.
-function action(button: HTMLButtonElement, out: ReturnType<typeof status>, run: () => Promise<void>): void {
+function action(button: HTMLButtonElement, out: StatusOut, run: () => Promise<void>): void {
   button.addEventListener("click", async () => {
     button.disabled = true;
     try {
@@ -223,8 +242,12 @@ function action(button: HTMLButtonElement, out: ReturnType<typeof status>, run: 
 }
 
 function messageOf(err: unknown): string {
-  if (err instanceof DOMException && err.name === "NotAllowedError") return "The passkey prompt was cancelled or timed out.";
-  if (err instanceof DOMException && err.name === "InvalidStateError") return "This passkey is already registered for this account.";
+  if (err instanceof DOMException) {
+    if (err.name === "NotAllowedError") return "The passkey prompt was cancelled or timed out.";
+    if (err.name === "InvalidStateError") return "This passkey is already registered for this account.";
+    if (err.name === "AbortError") return "The passkey operation was aborted.";
+    if (err.name === "SecurityError") return "Passkeys require HTTPS and a matching domain.";
+  }
   return err instanceof Error ? err.message : String(err);
 }
 
@@ -285,23 +308,100 @@ type RegisterOptions = {
   timeout: number;
 };
 
+type PKCStatic = typeof PublicKeyCredential & {
+  getClientCapabilities?: () => Promise<Record<string, boolean | undefined>>;
+  parseCreationOptionsFromJSON?: (options: unknown) => PublicKeyCredentialCreationOptions;
+  parseRequestOptionsFromJSON?: (options: unknown) => PublicKeyCredentialRequestOptions;
+  signalUnknownCredential?: (options: { rpId: string; credentialId: string }) => Promise<void>;
+};
+
+const isValidBase64Url = (v: unknown): v is string =>
+  typeof v === "string" && v.length > 0 && v.length % 4 !== 1 && /^[A-Za-z0-9_-]+$/.test(v);
+
+async function signalUnknown(rpId: string | undefined, credentialId: string): Promise<void> {
+  const pkc = window.PublicKeyCredential as PKCStatic | undefined;
+  if (!pkc?.signalUnknownCredential || !rpId || !isValidBase64Url(credentialId)) return;
+  try {
+    await pkc.signalUnknownCredential({ rpId, credentialId });
+  } catch (err) {
+    console.warn("signalUnknownCredential sync warning:", err);
+  }
+}
+
+async function passkeySupport(): Promise<{ available: boolean; canCreate: boolean }> {
+  const pkc = window.PublicKeyCredential as PKCStatic | undefined;
+  if (!pkc) return { available: false, canCreate: false };
+  if (typeof pkc.getClientCapabilities !== "function") return { available: true, canCreate: true };
+  try {
+    const caps = await pkc.getClientCapabilities();
+    const canCreate = caps.passkeyPlatformAuthenticator !== false || caps.hybridTransport !== false || caps.userVerifyingPlatformAuthenticator !== false;
+    return { available: true, canCreate };
+  } catch {
+    return { available: true, canCreate: true };
+  }
+}
+
+function serializeRegistration(cred: PublicKeyCredential): Record<string, unknown> {
+  const withJson = cred as PublicKeyCredential & { toJSON?: () => Record<string, unknown> };
+  if (typeof withJson.toJSON === "function") {
+    return { ...withJson.toJSON(), clientExtensionResults: {} }; // the PRF output never leaves the browser
+  }
+  const att = cred.response as AuthenticatorAttestationResponse;
+  return {
+    id: cred.id,
+    rawId: b64urlEncode(bytes(cred.rawId)),
+    type: cred.type,
+    response: {
+      clientDataJSON: b64urlEncode(bytes(att.clientDataJSON)),
+      attestationObject: b64urlEncode(bytes(att.attestationObject)),
+      transports: att.getTransports?.() ?? [],
+    },
+    clientExtensionResults: {}, // the PRF output never leaves the browser
+    authenticatorAttachment: cred.authenticatorAttachment ?? undefined,
+  };
+}
+
+function serializeAssertion(cred: PublicKeyCredential): Record<string, unknown> {
+  const withJson = cred as PublicKeyCredential & { toJSON?: () => Record<string, unknown> };
+  if (typeof withJson.toJSON === "function") {
+    return { ...withJson.toJSON(), clientExtensionResults: {} }; // the PRF output never leaves the browser
+  }
+  const a = cred.response as AuthenticatorAssertionResponse;
+  return {
+    id: cred.id,
+    rawId: b64urlEncode(bytes(cred.rawId)),
+    type: cred.type,
+    response: {
+      clientDataJSON: b64urlEncode(bytes(a.clientDataJSON)),
+      authenticatorData: b64urlEncode(bytes(a.authenticatorData)),
+      signature: b64urlEncode(bytes(a.signature)),
+      userHandle: a.userHandle ? b64urlEncode(bytes(a.userHandle)) : null,
+    },
+    clientExtensionResults: {},
+    authenticatorAttachment: cred.authenticatorAttachment ?? undefined,
+  };
+}
+
 // Registers a passkey for the unlocked account. Returns whether it got a
 // slot, that is whether it can unlock the vault.
 async function registerPasskey(u: Unlocked, say: (text: string) => void): Promise<boolean> {
   const options = await ok<RegisterOptions>(await api("POST", "/api/v1/webauthn/register/options", { ak: u.keys }));
-  const cred = (await navigator.credentials.create({
-    publicKey: {
-      challenge: b64urlDecode(options.challenge)! as BufferSource,
-      rp: options.rp,
-      user: { ...options.user, id: b64urlDecode(options.user.id)! as BufferSource },
-      pubKeyCredParams: options.pubKeyCredParams,
-      authenticatorSelection: options.authenticatorSelection,
-      attestation: options.attestation,
-      excludeCredentials: options.excludeCredentials.map((c) => ({ type: c.type, id: b64urlDecode(c.id)! as BufferSource })),
-      timeout: options.timeout,
-      extensions: await prfInput(u.accountId),
-    },
-  })) as PublicKeyCredential | null;
+  const pkc = window.PublicKeyCredential as PKCStatic;
+  const parsedOptions: PublicKeyCredentialCreationOptions =
+    typeof pkc.parseCreationOptionsFromJSON === "function"
+      ? pkc.parseCreationOptionsFromJSON(options)
+      : {
+          challenge: b64urlDecode(options.challenge)! as BufferSource,
+          rp: options.rp,
+          user: { ...options.user, id: b64urlDecode(options.user.id)! as BufferSource },
+          pubKeyCredParams: options.pubKeyCredParams,
+          authenticatorSelection: options.authenticatorSelection,
+          attestation: options.attestation,
+          excludeCredentials: options.excludeCredentials.map((c) => ({ type: c.type, id: b64urlDecode(c.id)! as BufferSource })),
+          timeout: options.timeout,
+        };
+  parsedOptions.extensions = await prfInput(u.accountId);
+  const cred = (await navigator.credentials.create({ publicKey: parsedOptions })) as PublicKeyCredential | null;
   if (!cred) throw new Error("No passkey was created.");
   const rawId = bytes(cred.rawId);
   const prf = prfOf(cred);
@@ -318,20 +418,18 @@ async function registerPasskey(u: Unlocked, say: (text: string) => void): Promis
     kek.fill(0);
     slot = { version: s.version, bytes: b64Encode(s.bytes), ak_sig: b64Encode(s.akSig) };
   }
-  const att = cred.response as AuthenticatorAttestationResponse;
-  const response = {
-    id: cred.id,
-    rawId: b64urlEncode(rawId),
-    type: cred.type,
-    response: {
-      clientDataJSON: b64urlEncode(bytes(att.clientDataJSON)),
-      attestationObject: b64urlEncode(bytes(att.attestationObject)),
-      transports: att.getTransports?.() ?? [],
-    },
-    clientExtensionResults: {}, // the PRF output never leaves the browser
-    authenticatorAttachment: cred.authenticatorAttachment ?? undefined,
-  };
-  await ok(await api("POST", "/api/v1/webauthn/register/verify", { ak: u.keys, body: JSON.stringify({ response, slot }) }));
+  const response = serializeRegistration(cred);
+  let verifyRes: Response;
+  try {
+    verifyRes = await api("POST", "/api/v1/webauthn/register/verify", { ak: u.keys, body: JSON.stringify({ response, slot }) });
+  } catch (err) {
+    await signalUnknown(options.rp.id, String(response.id ?? cred.id));
+    throw err;
+  }
+  if (!verifyRes.ok && verifyRes.status !== 409) {
+    await signalUnknown(options.rp.id, String(response.id ?? cred.id));
+  }
+  await ok(verifyRes);
   return slot !== null;
 }
 
@@ -346,31 +444,29 @@ async function passkeySignIn(say: (text: string) => void): Promise<{ result: Log
     await api("POST", "/api/v1/webauthn/login/options"),
   );
   const known = unlocked?.accountId ?? rememberedAccount();
-  const cred = (await navigator.credentials.get({
-    publicKey: {
-      challenge: b64urlDecode(options.challenge)! as BufferSource,
-      rpId: options.rpId,
-      userVerification: options.userVerification,
-      timeout: options.timeout,
-      extensions: known ? await prfInput(known) : undefined,
-    },
-  })) as PublicKeyCredential | null;
+  const pkc = window.PublicKeyCredential as PKCStatic;
+  const parsedOptions: PublicKeyCredentialRequestOptions =
+    typeof pkc.parseRequestOptionsFromJSON === "function"
+      ? pkc.parseRequestOptionsFromJSON(options)
+      : {
+          challenge: b64urlDecode(options.challenge)! as BufferSource,
+          rpId: options.rpId,
+          userVerification: options.userVerification,
+          timeout: options.timeout,
+        };
+  if (known) parsedOptions.extensions = await prfInput(known);
+  const cred = (await navigator.credentials.get({ publicKey: parsedOptions })) as PublicKeyCredential | null;
   if (!cred) throw new Error("No passkey was selected.");
-  const a = cred.response as AuthenticatorAssertionResponse;
-  const response = {
-    id: cred.id,
-    rawId: b64urlEncode(bytes(cred.rawId)),
-    type: cred.type,
-    response: {
-      clientDataJSON: b64urlEncode(bytes(a.clientDataJSON)),
-      authenticatorData: b64urlEncode(bytes(a.authenticatorData)),
-      signature: b64urlEncode(bytes(a.signature)),
-      userHandle: a.userHandle ? b64urlEncode(bytes(a.userHandle)) : null,
-    },
-    clientExtensionResults: {},
-    authenticatorAttachment: cred.authenticatorAttachment ?? undefined,
-  };
-  const result = await ok<LoginResult>(await api("POST", "/api/v1/webauthn/login/verify", { body: JSON.stringify(response) }));
+  const response = serializeAssertion(cred);
+  const verifyRes = await api("POST", "/api/v1/webauthn/login/verify", { body: JSON.stringify(response) });
+  if (!verifyRes.ok) {
+    const errText = (await verifyRes.text()).trim();
+    if (verifyRes.status === 404 || (verifyRes.status === 401 && errText.includes("not recognized or revoked"))) {
+      await signalUnknown(options.rpId, String(response.id ?? cred.id));
+    }
+    throw new Error(errText || `request failed (${verifyRes.status})`);
+  }
+  const result = (await verifyRes.json()) as LoginResult;
   await switchAccount(result.account_id, false);
   signedIn = true;
   rememberAccount(result.account_id);
@@ -419,7 +515,18 @@ async function kitUnlock(accountId: Uint8Array, secretKey: Uint8Array, passphras
 async function signOut(): Promise<void> {
   await api("DELETE", "/api/v1/session").catch(() => undefined);
   dropUnlock();
-  if (rememberedAccount() && confirm("Forget this device? Your next sign-in here then asks for the passkey twice again.")) forgetDevice();
+  if (
+    rememberedAccount() &&
+    (await confirmDialog(h, {
+      title: "Forget this device?",
+      body: "Your next sign-in here will ask for the passkey twice again.",
+      cancelLabel: "Keep device",
+      confirmLabel: "Forget device",
+      danger: true,
+    }))
+  ) {
+    forgetDevice();
+  }
   forget();
   location.assign("/vault");
 }
@@ -465,7 +572,7 @@ function keys(root: HTMLElement, handle: (e: KeyboardEvent) => boolean | void): 
 
 const promptLine = (cmd: string) => h("div", { class: "prompt static" }, h("span", { class: "ps1" }, "> ", h("span", { class: "cmd" }, cmd)));
 
-function foot(out: ReturnType<typeof status>, hints: string[][]): HTMLElement {
+function foot(out: StatusOut, hints: string[][]): HTMLElement {
   return h("div", { class: "foot" }, out.el, h("div", { class: "hints", "aria-label": "Keyboard shortcuts" }, ...hints.map(([k, what]) => h("span", {}, h("kbd", {}, k), " ", what))));
 }
 
@@ -475,8 +582,23 @@ const NAV_HINTS = [["g v·d·a", "switch"], ["?", "help"]];
 function flash(text: string, kind?: "ok" | "error"): void {
   const line = document.querySelector<HTMLElement>(".win-body .v-status");
   if (!line) return;
-  line.textContent = text;
+  const polite = line.querySelector<HTMLElement>(".status-polite");
+  const assertive = line.querySelector<HTMLElement>(".status-alert");
+  const visual = line.querySelector<HTMLElement>(".status-visual");
+  line.setAttribute("data-empty", text ? "false" : "true");
   line.className = `v-status status${kind ? ` status-${kind}` : ""}`;
+  if (polite && assertive) {
+    if (visual) visual.textContent = "";
+    if (kind === "error") {
+      polite.textContent = "";
+      assertive.textContent = text;
+    } else {
+      assertive.textContent = "";
+      polite.textContent = text;
+    }
+  } else {
+    line.textContent = text;
+  }
 }
 
 // --- menubar: account, lock time, sign out
@@ -554,28 +676,47 @@ function sessionBar(): void {
       signOutLink,
     ),
   );
+  window.dispatchEvent(new Event("hort:nav"));
 }
 
-// --- title bar: title and tabs
+// --- title bar: title and primary nav
 
 function windowBar(view: View): void {
-  const tabs = document.querySelector(".tabs");
-  if (!tabs) return;
+  const nav = document.querySelector<HTMLElement>("header.app-bar .tabs");
+  const menu = document.getElementById("app-menu");
+  if (!nav || !menu) return;
   const views: Tab[] = ["vault", "devices", "access"];
   if (requestPath) views.push("request");
-  tabs.replaceChildren(
+  nav.hidden = !unlocked;
+  menu.replaceChildren(
     ...(unlocked
-      ? views.map((v) =>
-          h(
-            "button",
-            { class: `tab${kitLocked(v) ? " locked" : ""}`, role: "tab", type: "button", "aria-selected": String(v === view && !help), onclick: () => go(v) },
-            v === "request" ? h("span", { class: "new", "aria-hidden": "true" }) : null,
-            kitLocked(v) ? h("span", { class: "lock", "aria-hidden": "true" }, "🔒\uFE0E") : null,
-            v,
-          ),
-        )
+      ? views.map((v) => {
+          const href = v === "request" ? requestPath! : VIEW_PATH[v];
+          const current = v === view && !help;
+          return h(
+            "li",
+            {},
+            h(
+              "a",
+              {
+                class: `tab${kitLocked(v) ? " locked" : ""}`,
+                href,
+                "aria-current": current ? "page" : undefined,
+                onclick: (e: MouseEvent) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  go(v);
+                },
+              },
+              v === "request" ? h("span", { class: "new", "aria-hidden": "true" }) : null,
+              kitLocked(v) ? h("span", { class: "lock", "aria-hidden": "true" }, "🔒\uFE0E") : null,
+              v,
+            ),
+          );
+        })
       : []),
   );
+  window.dispatchEvent(new Event("hort:nav"));
 }
 
 function go(view: Tab): void {
@@ -587,7 +728,7 @@ function go(view: Tab): void {
 // --- locked or signed out: the console only unlocks
 
 // The passkey button: signs in, unlocks where the passkey can, then `done`.
-function passkeyButton(label: string, out: ReturnType<typeof status>, done: () => void): HTMLButtonElement {
+function passkeyButton(label: string, out: StatusOut, done: () => void): HTMLButtonElement {
   const button = h("button", { class: "tbtn tbtn-primary tbtn-big", type: "button", id: "unlock-btn" }, label);
   action(button, out, async () => {
     if (!window.PublicKeyCredential) throw new Error("This browser does not support passkeys.");
@@ -595,7 +736,7 @@ function passkeyButton(label: string, out: ReturnType<typeof status>, done: () =
     const { result, unlockedNow } = await passkeySignIn((t) => out.set(t));
     if (unlockedNow || unlocked) return done();
     signedInLocked = result.account_id;
-    render();
+    render(location.pathname, true);
   });
   return button;
 }
@@ -611,9 +752,9 @@ function kitLockedView(body: HTMLElement, view: View): void {
     h(
       "section",
       { class: "block" },
-      h("h3", {}, `> ${view} locked`),
+      h("h1", { class: "view-title", tabIndex: -1 }, `> ${view} locked`),
       h("p", { class: "ink" }, "Your vault is unlocked with your Emergency Kit, but this browser has no session yet. Use a passkey to open the vault here."),
-      h("div", { class: "row-actions" }, register, passkeyButton("sign in with passkey", out, () => render())),
+      h("div", { class: "row-actions" }, register, passkeyButton("sign in with passkey", out, () => render(location.pathname, true))),
     ),
     foot(out, [["p", "register passkey"], ...NAV_HINTS]),
   );
@@ -638,7 +779,7 @@ function unlockView(body: HTMLElement, view: View): void {
   if (kitOpen || signedInLocked || !window.PublicKeyCredential) return kitView(body, view);
   const known = rememberedAccount();
   const out = status();
-  const button = passkeyButton(known ? "unlock with passkey" : "sign in with passkey", out, () => render());
+  const button = passkeyButton(known ? "unlock with passkey" : "sign in with passkey", out, () => render(location.pathname, true));
   signInNow = () => button.click();
   const kitButton = h("button", { class: "tbtn", type: "button", onclick: () => openKit(true) }, "unlock with Emergency Kit");
   const root = h(
@@ -648,6 +789,7 @@ function unlockView(body: HTMLElement, view: View): void {
     h(
       "section",
       { class: "block lead" },
+      h("h1", { class: "view-title", tabIndex: -1 }, known ? "> unlock vault" : "> sign in"),
       h("p", { class: "ink" }, view === "request" ? REQUEST_SENTENCE : known ? "Your vault is locked. Your passkey unlocks it." : "Sign in with your passkey. It signs you in and unlocks your vault."),
       known
         ? h("p", {}, "Account ", h("code", {}, accountIdEncode(known)), " is remembered in this browser, so one confirmation is enough.")
@@ -670,31 +812,57 @@ function unlockView(body: HTMLElement, view: View): void {
 function openKit(open: boolean): void {
   kitOpen = open;
   if (!open) signedInLocked = null;
-  render();
+  render(location.pathname, true);
   if (open) [...document.querySelectorAll<HTMLInputElement>(".win-body input")].find((i) => !i.value)?.focus();
 }
 
 function kitView(body: HTMLElement, view: View): void {
   const out = status();
   const prefill = signedInLocked ?? (rememberedAccount() ? accountIdEncode(rememberedAccount()!) : "");
-  const accountInput = h("input", { autocomplete: "username", spellcheck: false, value: prefill, required: true });
-  const keyInput = h("input", { autocomplete: "off", spellcheck: false, required: true, placeholder: "H4-XXXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X" });
-  const passInput = h("input", { type: "password", autocomplete: "current-password", required: true });
+  const accountInput = h("input", { name: "username", autocomplete: "username", autocorrect: "off", autocapitalize: "none", spellcheck: false, enterkeyhint: "next", value: prefill, required: true });
+  const keyInput = h("input", { name: "secret_key", autocomplete: "off", autocorrect: "off", autocapitalize: "none", spellcheck: false, enterkeyhint: "next", required: true, placeholder: "H4-XXXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X" });
+  const passInput = h("input", { name: "password", type: "password", autocomplete: "current-password", enterkeyhint: "done", required: true });
   const submit = h("button", { class: "tbtn tbtn-primary tbtn-big", type: "submit" }, "unlock");
   const back = window.PublicKeyCredential ? h("button", { class: "tbtn", type: "button", onclick: () => openKit(false) }, "back to passkey") : null;
   const form = h(
     "form",
-    {},
-    h("div", { class: "fgrid" }, field("Account ID", accountInput), field("Secret Key", keyInput), field("Passphrase", passInput)),
+    { novalidate: true },
+    h("div", { class: "fgrid" }, field("Account ID", accountInput), field("Secret Key", keyInput), passwordField("Passphrase", passInput)),
     h("div", { class: "row-actions" }, submit, back),
   );
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     submit.disabled = true;
     try {
+      if (!accountInput.value.trim()) {
+        setFieldInvalid(accountInput, true);
+        accountInput.focus();
+        throw new Error("Account ID is required.");
+      }
       const accountId = parseAccountId(accountInput.value);
-      if (!accountId) throw new Error("Account ID mistyped");
-      const secretKey = await parseSecretKey(keyInput.value);
+      if (!accountId) {
+        setFieldInvalid(accountInput, true);
+        accountInput.focus();
+        throw new Error("Account ID mistyped");
+      }
+      if (!keyInput.value.trim()) {
+        setFieldInvalid(keyInput, true);
+        keyInput.focus();
+        throw new Error("Secret Key is required.");
+      }
+      let secretKey: Uint8Array;
+      try {
+        secretKey = await parseSecretKey(keyInput.value);
+      } catch (err) {
+        setFieldInvalid(keyInput, true);
+        keyInput.focus();
+        throw err;
+      }
+      if (!passInput.value) {
+        setFieldInvalid(passInput, true);
+        passInput.focus();
+        throw new Error("Passphrase is required.");
+      }
       out.set("Unlocking … this takes a few seconds.");
       await kitUnlock(accountId, secretKey, passInput.value);
       kit = { accountId: accountIdEncode(accountId), secretKey: await formatSecretKey(secretKey) };
@@ -702,7 +870,7 @@ function kitView(body: HTMLElement, view: View): void {
       keyInput.value = "";
       kitOpen = false;
       signedInLocked = null;
-      if (view === "request") return render();
+      if (view === "request") return render(location.pathname, true);
       notice = { text: signedIn ? "Unlocked with your Emergency Kit." : "Unlocked with your Emergency Kit. Register a passkey to sign in on this device.", kind: "ok" };
       navigate("/access");
     } catch (err) {
@@ -719,14 +887,14 @@ function kitView(body: HTMLElement, view: View): void {
       ? h(
           "section",
           { class: "block" },
-          h("h3", {}, "> signed in, vault still locked"),
+          h("h2", {}, "> signed in, vault still locked"),
           h("p", { class: "ink" }, "This passkey signs you in but cannot unlock your vault. Some passkey providers do not support that. Enter your passphrase and Secret Key to unlock."),
         )
       : null,
     h(
       "section",
       { class: "block" },
-      h("h3", {}, "> unlock with your Emergency Kit"),
+      h("h1", { class: "view-title", tabIndex: -1 }, "> unlock with your Emergency Kit"),
       h("p", {}, window.PublicKeyCredential ? "" : "This browser does not support passkeys. ", "Enter the account ID, Secret Key and passphrase from your Emergency Kit. Enter them only on the server named in your kit."),
       form,
     ),
@@ -748,6 +916,18 @@ function accessView(body: HTMLElement, first: typeof notice): void {
   const out = status();
 
   const registerButton = h("button", { class: `tbtn tbtn-big${viaKit && signedIn ? " tbtn-primary" : ""}`, type: "button" }, viaKit ? "register a passkey" : "add another passkey");
+  const capHint = h("p", { class: "muted", hidden: true });
+  void passkeySupport().then((s) => {
+    if (!registerButton.isConnected) return;
+    if (!s.available) {
+      registerButton.disabled = true;
+      capHint.textContent = "This browser does not support passkeys.";
+      capHint.hidden = false;
+    } else if (!s.canCreate) {
+      capHint.textContent = "No platform passkey authenticator was reported; you can still attach a security key if supported.";
+      capHint.hidden = false;
+    }
+  });
   action(registerButton, out, async () => {
     if (!window.PublicKeyCredential) throw new Error("This browser does not support passkeys.");
     out.set("Waiting for your passkey …");
@@ -759,7 +939,7 @@ function accessView(body: HTMLElement, first: typeof notice): void {
       document.getElementById("kit-next")?.remove();
       next.id = "kit-next";
       registerButton.closest(".block")!.after(next);
-      signInBlock(next, () => render());
+      signInBlock(next, () => render(location.pathname, true));
       return;
     }
     out.set(
@@ -770,14 +950,14 @@ function accessView(body: HTMLElement, first: typeof notice): void {
     );
   });
 
-  const newPass = h("input", { type: "password", autocomplete: "new-password", required: true });
-  const repeat = h("input", { type: "password", autocomplete: "new-password", required: true });
+  const newPass = h("input", { name: "new_password", type: "password", autocomplete: "new-password", enterkeyhint: "next", required: true });
+  const repeat = h("input", { name: "confirm_password", type: "password", autocomplete: "new-password", enterkeyhint: "done", required: true });
   // Unlocked with the kit, the Secret Key is known; unlocked with a passkey, it comes from the printed kit.
-  const keyInput = viaKit ? null : h("input", { autocomplete: "off", spellcheck: false, required: true, placeholder: "H4-XXXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X" });
+  const keyInput = viaKit ? null : h("input", { name: "secret_key", autocomplete: "off", autocorrect: "off", autocapitalize: "none", spellcheck: false, enterkeyhint: "next", required: true, placeholder: "H4-XXXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X" });
   const passSubmit = h("button", { class: "tbtn tbtn-primary", type: "submit" }, "set new passphrase");
   const passForm = h(
     "form",
-    {},
+    { novalidate: true },
     h(
       "div",
       { class: "fgrid" },
@@ -788,8 +968,8 @@ function accessView(body: HTMLElement, first: typeof notice): void {
           "Your passkey opens the vault but never shows your Secret Key, and a new passphrase only works together with it. Copy it from your Emergency Kit. A wrong Secret Key makes the new passphrase useless; your passkeys keep working.",
           "full",
         ),
-      field("New passphrase", newPass),
-      field("Repeat new passphrase", repeat),
+      passwordField("New passphrase", newPass),
+      passwordField("Repeat new passphrase", repeat),
     ),
     h("div", { class: "row-actions" }, passSubmit),
   );
@@ -797,8 +977,31 @@ function accessView(body: HTMLElement, first: typeof notice): void {
     e.preventDefault();
     passSubmit.disabled = true;
     try {
-      if (newPass.value !== repeat.value) throw new Error("The two passphrases differ.");
-      const secretKey = await parseSecretKey(kit ? kit.secretKey : keyInput!.value);
+      if (keyInput && !keyInput.value.trim()) {
+        setFieldInvalid(keyInput, true);
+        keyInput.focus();
+        throw new Error("Secret Key is required.");
+      }
+      if (!newPass.value) {
+        setFieldInvalid(newPass, true);
+        newPass.focus();
+        throw new Error("New passphrase is required.");
+      }
+      if (newPass.value !== repeat.value) {
+        setFieldInvalid(repeat, true);
+        repeat.focus();
+        throw new Error("The two passphrases differ.");
+      }
+      let secretKey: Uint8Array;
+      try {
+        secretKey = await parseSecretKey(kit ? kit.secretKey : keyInput!.value);
+      } catch (err) {
+        if (keyInput) {
+          setFieldInvalid(keyInput, true);
+          keyInput.focus();
+        }
+        throw err;
+      }
       out.set("Setting the new passphrase … this takes a few seconds.");
       const res = await fetch(`/api/v1/accounts/${accountIdEncode(u.accountId)}/slot`);
       const { slot } = await ok<{ slot: WireSlot }>(res);
@@ -835,20 +1038,22 @@ function accessView(body: HTMLElement, first: typeof notice): void {
     "div",
     { class: "console-view" },
     promptLine("hort access"),
+    h("h1", { class: "visually-hidden", tabIndex: -1 }, "Access"),
     h(
       "section",
       { class: "block" },
-      h("h3", {}, "> passkey"),
+      h("h2", {}, "> passkey"),
       viaKit
         ? h("p", { class: "ink" }, signedIn ? "Your vault is unlocked in this tab with your Emergency Kit. Register a passkey so you can sign in on this device." : "Your vault is unlocked in this tab with your Emergency Kit. Sign in with your passkey, or register one if this account has none yet.")
         : h("p", {}, "List and revoke your passkeys under devices (", h("code", {}, "g d"), "). Add another only for a new device or password manager."),
-      h("div", { class: "row-actions" }, viaKit && !signedIn ? passkeyButton("sign in with passkey", out, () => render()) : null, registerButton),
+      capHint,
+      h("div", { class: "row-actions" }, viaKit && !signedIn ? passkeyButton("sign in with passkey", out, () => render(location.pathname, true)) : null, registerButton),
     ),
-    h("section", { class: "block" }, h("h3", {}, "> new passphrase"), passForm),
+    h("section", { class: "block" }, h("h2", {}, "> new passphrase"), passForm),
     h(
       "section",
       { class: "block" },
-      h("h3", {}, "> emergency kit"),
+      h("h2", {}, "> emergency kit"),
       viaKit
         ? h("p", {}, "Print the kit with the values you just entered. Nothing is stored.")
         : h("p", {}, "Your Emergency Kit holds your account ID and Secret Key. You can print it again right after unlocking with it."),
@@ -877,9 +1082,10 @@ function helpView(body: HTMLElement): void {
       "div",
       { class: "console-view" },
       promptLine("hort help"),
+      h("h1", { class: "visually-hidden", tabIndex: -1 }, "Keyboard shortcuts"),
       h(
         "ul",
-        { class: "help" },
+        { class: "help", role: "list" },
         h("li", { class: "help-h" }, "// switch view"),
         k("g v", "vault"),
         k("g d", "devices and passkeys"),
@@ -912,7 +1118,7 @@ function helpView(body: HTMLElement): void {
 
 // --- router
 
-function render(path = location.pathname): void {
+function render(path = location.pathname, focusView = false): void {
   const view = viewOf(path) ?? "vault";
   if (view === "request") requestPath = path;
   // A fresh body per view: a view still loading appends to the detached old one, never into the next.
@@ -927,12 +1133,20 @@ function render(path = location.pathname): void {
   notice = null;
   let run: void | Promise<void>;
   if (view === "share" && !help)
-    run = shareView(body, { h, messageOf, api, ok, unlocked: () => (unlocked && signedIn ? unlocked : null), sessionLost: sessionEnded }, path);
+    run = shareView(body, { h, messageOf, api, ok, unlocked: () => (unlocked && signedIn ? unlocked : null), sessionLost: sessionEnded, confirm: (opts) => confirmDialog(h, opts) }, path);
   else if (!unlocked && !sessionOnly(view)) run = unlockView(body, view);
   else if (kitLocked(view) && !help) run = kitLockedView(body, view);
   else if (help && unlocked) run = helpView(body);
   else if (view === "access") run = accessView(body, first);
-  else if (view === "devices") run = devicesView(body, { h, messageOf, api, ok, login: (into) => (sessionEnded(), signInBlock(into, () => render(), "Sign in with your passkey to see the devices and passkeys of this account.")) });
+  else if (view === "devices")
+    run = devicesView(body, {
+      h,
+      messageOf,
+      api,
+      ok,
+      login: (into) => (sessionEnded(), signInBlock(into, () => render(location.pathname, true), "Sign in with your passkey to see the devices and passkeys of this account.")),
+      addPasskey: () => go("access"),
+    });
   else if (view === "request")
     run = requestView(
       body,
@@ -956,21 +1170,31 @@ function render(path = location.pathname): void {
     );
   else
     run = vaultView(body, {
-      h, messageOf, api, ok,
+      h,
+      messageOf,
+      api,
+      ok,
       unlocked: () => unlocked,
       notice: first ?? undefined,
+      confirm: (opts) => confirmDialog(h, opts),
       // The vault asks for sign-in only when the server refused the session (or there is none).
       login: (into) => {
         sessionEnded();
-        signInBlock(into, () => render());
+        signInBlock(into, () => render(location.pathname, true));
       },
     });
-  Promise.resolve(run).catch((err) => body.isConnected && body.append(h("p", { class: "v-status status status-error", role: "status" }, messageOf(err))));
+  Promise.resolve(run)
+    .then(() => {
+      if (focusView && body.isConnected && !body.contains(document.activeElement)) {
+        body.querySelector<HTMLElement>("h1[tabindex='-1']")?.focus();
+      }
+    })
+    .catch((err) => body.isConnected && body.append(h("p", { class: "v-status status status-error", role: "alert" }, messageOf(err))));
 }
 
 function navigate(path: string): void {
   if (path !== location.pathname) history.pushState(null, "", path);
-  render(path);
+  render(path, true);
 }
 
 // g-chords and help, before any view's own keys: a view sees a key the console took as handled.
@@ -999,16 +1223,16 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === "?") {
     e.preventDefault();
     help = !help;
-    render();
+    render(location.pathname, true);
   } else if (e.key === "Escape" && help) {
     e.preventDefault();
     help = false;
-    render();
+    render(location.pathname, true);
   }
 });
 window.addEventListener("popstate", () => {
   help = false;
-  render();
+  render(location.pathname, true);
 });
 // Wipes memory only; the kept unlock in browser storage is what lets a reload reopen the vault.
 window.addEventListener("pagehide", forget);
@@ -1019,7 +1243,7 @@ async function start(): Promise<void> {
   if (!viewOf(location.pathname)) history.replaceState(null, "", "/vault");
   const path = location.pathname;
   if (storedUnlock()) {
-    document.querySelector(".win-body")?.replaceChildren(h("p", { class: "v-status status", role: "status" }, "Unlocking …"));
+    document.querySelector(".win-body")?.replaceChildren(h("p", { class: "v-status status" }, "Unlocking …"));
     await restoreUnlocked();
   }
   // A click during "Unlocking …" rendered its view locked; render it again once unlocked.

@@ -1,7 +1,6 @@
 // share-core: the browser side of sharing a secret by link. Mirrors
 // internal/vault/share.go; spec/vectors/share.json is the byte authority and
 // test-web/share-core.test.ts runs every case of it against this module.
-import { argon2id } from "./argon2";
 import { aesKey, exactKeys, foldKey, hkdf, open, PRODUCTION_ARGON, seal, type AccountKeys, type ArgonParams } from "./vault-core";
 import { b64urlDecode, b64urlEncode, canon, hexDecode, sha256 } from "../src/wire";
 
@@ -39,6 +38,7 @@ export async function deriveShareKeys(name: string, linkKey: Uint8Array, shareId
   if (linkKey.length !== SHARE_LINK_KEY_BYTES) throw new Error("link key must be 32 bytes");
   const normalized = normalizeShareName(name);
   if (normalized === "") throw new Error("name is empty");
+  const { argon2id } = await import("./argon2");
   const a = await argon2id(utf8.encode(normalized), id, argon);
   for (let i = 0; i < a.length; i++) a[i] ^= linkKey[i];
   const k = await hkdf(a, id, "hort/v4/share");

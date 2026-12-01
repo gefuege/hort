@@ -333,7 +333,7 @@ export class Account extends DurableObject<Env> {
   // GET /api/v1/devices, device-signed or session: devices and passkeys. A
   // session also gets last_visit_at, the time of the previous session call,
   // for the security notices on /devices, and moves it to now.
-  async listDevices(req: Auth): Promise<Response> {
+  async listDevices(req: Auth, rp?: RelyingParty): Promise<Response> {
     const auth = await this.authenticate(req, false);
     if (auth instanceof Response) return auth;
     const devices = this.sql
@@ -341,10 +341,23 @@ export class Account extends DurableObject<Env> {
       .toArray()
       .map(({ id, name, created_at, last_seen_at, revoked_at }) => ({ id, name, created_at, last_seen_at, revoked_at }));
     const passkeys = this.sql
-      .exec<PasskeyRow>("SELECT id, slot_id, created_at, last_used_at, revoked_at FROM passkeys ORDER BY created_at, id")
+      .exec<PasskeyRow>("SELECT id, credential_id, slot_id, created_at, last_used_at, revoked_at FROM passkeys ORDER BY created_at, id")
       .toArray()
-      .map(({ id, slot_id, created_at, last_used_at, revoked_at }) => ({ id, prf: slot_id !== null, created_at, last_used_at, revoked_at }));
-    const body: Record<string, unknown> = { devices, passkeys, devices_version: auth.account.devices_version };
+      .map(({ id, credential_id, slot_id, created_at, last_used_at, revoked_at }) => ({
+        id,
+        credential_id: b64urlEncode(new Uint8Array(credential_id)),
+        prf: slot_id !== null,
+        created_at,
+        last_used_at,
+        revoked_at,
+      }));
+    const body: Record<string, unknown> = {
+      devices,
+      passkeys,
+      devices_version: auth.account.devices_version,
+      user_id: b64urlEncode(accountIdDecode(auth.account.id)!),
+    };
+    if (rp?.id) body.rp_id = rp.id;
     if ("session" in req) {
       body.last_visit_at = this.sql.exec<{ t: number | null }>("SELECT devices_seen_at AS t FROM account").one().t;
       this.sql.exec("UPDATE account SET devices_seen_at = ?", now());

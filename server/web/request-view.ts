@@ -5,6 +5,7 @@
 // everything decrypted here stay in memory; no innerHTML (Trusted Types).
 import { b64Decode, b64Encode } from "../src/wire";
 import { notALogin } from "./not-a-login";
+import { createStatus, setFieldInvalid, wrapGrowableTextarea, yieldToMain, type StatusOut } from "./ui";
 import {
   appendStamp,
   current,
@@ -24,7 +25,6 @@ import {
 } from "./vault-core";
 
 type Child = Node | string | null | false | undefined;
-type StatusOut = { el: HTMLElement; set: (text: string, kind?: "error" | "ok") => void };
 
 // What the page needs from the app shell, which owns the unlocked vault.
 export type Host = {
@@ -52,20 +52,13 @@ export async function requestView(main: HTMLElement, host: Host, path: string): 
   const { h } = host;
   const id = REQUEST_PATH.exec(path)![1];
   const body = h("div");
-  const line = h("p", { class: "v-status status", role: "status", "aria-live": "polite" });
-  const out: StatusOut = {
-    el: line,
-    set(text, kind) {
-      line.textContent = text;
-      line.className = `v-status status${kind ? ` status-${kind}` : ""}`;
-    },
-  };
+  const out = createStatus(h);
   const root = h(
     "div",
     { class: "console-view" },
     h("div", { class: "prompt static" }, h("span", { class: "ps1" }, "> ", h("span", { class: "cmd" }, "hort request"))),
     body,
-    h("div", { class: "foot" }, line, h("div", { class: "hints", "aria-label": "Keyboard shortcuts" }, ...[["enter", "store"], ["esc", "back to vault"], ["g v·d·a", "switch"], ["?", "help"]].map(([k, what]) => h("span", {}, h("kbd", {}, k), what)))),
+    h("div", { class: "foot" }, out.el, h("div", { class: "hints", "aria-label": "Keyboard shortcuts" }, ...[["enter", "store"], ["esc", "back to vault"], ["g v·d·a", "switch"], ["?", "help"]].map(([k, what]) => h("span", {}, h("kbd", {}, k), what)))),
   );
   main.append(root);
   const onKey = (e: KeyboardEvent) => {
@@ -111,7 +104,9 @@ async function pull(host: Host, keys: AccountKeys, name: string, after: number, 
     const page = await host.ok<{ revisions: { id: string; ct: string }[]; cursor: number; more: boolean }>(
       await get(host, `/api/v1/revisions?after=${cursor}&limit=500`),
     );
-    for (const r of page.revisions) {
+    for (let i = 0; i < page.revisions.length; i++) {
+      const r = page.revisions[i];
+      if (i > 0 && i % 50 === 0) await yieldToMain();
       try {
         const opened = await openRevision(keys, r.id, b64Decode(r.ct)!);
         if (foldKey(opened.name) === foldKey(name)) into.set(opened.name, [...(into.get(opened.name) ?? []), opened.revision]);
@@ -135,7 +130,7 @@ async function load(body: HTMLElement, host: Host, id: string, retry: () => Prom
       h(
         "section",
         { class: "block" },
-        h("h3", {}, "> request not found"),
+        h("h1", { class: "view-title", tabIndex: -1 }, "> request not found"),
         h("p", { class: "ink" }, "This request was not found in your account."),
         h("p", {}, "Check that you signed in with the passkey of the account your agent uses."),
       ),
@@ -157,7 +152,7 @@ async function load(body: HTMLElement, host: Host, id: string, retry: () => Prom
     return [h("code", {}, meta.env), " · ", h("code", {}, meta.context)];
   };
 
-  const block = h("section", { class: "block lead" }, h("h3", {}, "> your coding agent needs a secret"));
+  const block = h("section", { class: "block lead" }, h("h1", { class: "view-title", tabIndex: -1 }, "> your coding agent needs a secret"));
   body.append(block);
   block.append(
     h(
@@ -206,25 +201,55 @@ async function load(body: HTMLElement, host: Host, id: string, retry: () => Prom
   const inputs = meta.fields.map((field, i) => {
     const fieldName = field || "default";
     const willReplace = exists(field);
-    const single = h("input", { id: `f-value-${i}`, type: "password", autocomplete: "off", spellcheck: false, autocapitalize: "off", ...notALogin });
-    const multi = h("textarea", { id: `f-value-multi-${i}`, rows: 6, autocomplete: "off", spellcheck: false, autocapitalize: "off", hidden: true, ...notALogin });
-    const showBtn = h("button", { class: "tbtn", type: "button", "aria-pressed": "false" }, "show");
+    const labelId = `f-label-${i}`;
+    const enterhint = i < meta.fields.length - 1 ? "next" : "done";
+    const single = h("input", {
+      id: `f-value-${i}`,
+      name: `field_${i}`,
+      type: "password",
+      autocomplete: "off",
+      autocorrect: "off",
+      spellcheck: false,
+      autocapitalize: "none",
+      enterkeyhint: enterhint,
+      ...notALogin,
+    });
+    const multi = h("textarea", {
+      id: `f-value-multi-${i}`,
+      name: `field_multi_${i}`,
+      rows: 6,
+      autocomplete: "off",
+      autocorrect: "off",
+      spellcheck: false,
+      autocapitalize: "none",
+      "aria-labelledby": labelId,
+      hidden: true,
+      ...notALogin,
+    });
+    const multiWrap = wrapGrowableTextarea(h, multi);
+    if (multiWrap !== multi) multiWrap.hidden = true;
+    const showBtn = h("button", { class: "tbtn", type: "button", "aria-pressed": "false", "aria-label": `show ${fieldName}` }, "show");
     let shown = false;
     showBtn.addEventListener("click", () => {
       shown = !shown;
       single.type = shown ? "text" : "password";
       showBtn.textContent = shown ? "hide" : "show";
       showBtn.setAttribute("aria-pressed", String(shown));
+      showBtn.setAttribute("aria-label", `${shown ? "hide" : "show"} ${fieldName}`);
     });
 
-    const fieldLabel = h("label", { htmlFor: single.id }, fieldName);
+    const fieldLabel = h("label", { id: labelId, htmlFor: single.id }, fieldName);
     const multiToggle = h("input", { id: `f-multiline-${i}`, type: "checkbox" });
+    single.addEventListener("input", () => setFieldInvalid(single, false));
+    multi.addEventListener("input", () => setFieldInvalid(multi, false));
     multiToggle.addEventListener("change", () => {
       const [from, to] = multiToggle.checked ? [single, multi] : [multi, single];
       to.value = from.value;
       from.value = "";
+      setFieldInvalid(from, false);
       from.hidden = true;
       to.hidden = false;
+      if (multiWrap !== multi) multiWrap.hidden = !multiToggle.checked;
       showBtn.hidden = multiToggle.checked;
       fieldLabel.htmlFor = to.id;
       if (!multiToggle.checked) single.type = shown ? "text" : "password";
@@ -240,12 +265,13 @@ async function load(body: HTMLElement, host: Host, id: string, retry: () => Prom
         fieldLabel,
         h("span", { class: `fc-badge ${willReplace ? "replace" : "new"}` }, willReplace ? "replaces current value — history kept" : "new field"),
       ),
-      h("div", { class: "fc-input-wrap" }, single, multi, showBtn),
+      h("div", { class: "fc-input-wrap" }, single, multiWrap, showBtn),
       h("label", { class: "check", htmlFor: multiToggle.id }, multiToggle, " Multi-line value (shown as typed)"),
     );
     return {
       card,
       value: () => (multiToggle.checked ? multi.value : single.value),
+      markInvalid: (inv: boolean) => setFieldInvalid(multiToggle.checked ? multi : single, inv),
       focus: () => (multiToggle.checked ? multi : single).focus(),
       clear: () => {
         single.value = "";
@@ -255,7 +281,7 @@ async function load(body: HTMLElement, host: Host, id: string, retry: () => Prom
   });
   const store = h("button", { class: "tbtn tbtn-primary tbtn-big", type: "submit" }, h("kbd", {}, "⏎"), "Store in vault");
   const decline = h("button", { class: "tbtn", type: "button" }, "Decline");
-  const form = h("form", notALogin, ...inputs.map((x) => x.card), h("div", { class: "row-actions" }, store, decline));
+  const form = h("form", { novalidate: true, ...notALogin }, ...inputs.map((x) => x.card), h("div", { class: "row-actions" }, store, decline));
 
   const finish = (text: string) => {
     for (const x of inputs) x.clear();
@@ -268,6 +294,7 @@ async function load(body: HTMLElement, host: Host, id: string, retry: () => Prom
     try {
       const empty = inputs.find((x) => x.value() === "");
       if (empty) {
+        empty.markInvalid(true);
         empty.focus();
         throw new Error("Enter a value, or decline the request.");
       }

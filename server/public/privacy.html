@@ -4,13 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<meta name="text-scale" content="scale">
 <title>Datenschutzerklärung – Hort</title>
 <link rel="icon" type="image/png" href="/favicon.png">
 <link rel="stylesheet" href="/style.css">
 <script src="/theme.js"></script>
 </head>
 <body>
-<nav class="m-nav"><a class="brand" href="/"><span class="chev">&lt;</span><img src="/img/logo.png" alt="" width="28" height="28"><span class="chev">&gt;</span>Hort</a></nav>
+<header class="m-nav"><a class="brand" href="/"><span class="chev" aria-hidden="true">&lt;</span><img src="/img/logo.png" alt="" width="28" height="28"><span class="chev" aria-hidden="true">&gt;</span>Hort</a></header>
 <main class="section legal">
 <h1>Datenschutzerklärung</h1>
 <p>Stand: November 2026 · <a href="/impressum">Impressum</a></p>
@@ -32,7 +33,7 @@
 <p>Rechtsgrundlage ist Art. 6 Abs. 1 lit. f DSGVO (berechtigtes Interesse an Betrieb, Fehleranalyse und Sicherheit der Website).</p>
 
 <h2>3. Cookies und Speicher im Browser</h2>
-<p>Nach der Anmeldung mit einem Passkey setzt die Website ein technisch notwendiges Sitzungs-Cookie (<code>__Host-hort</code>), das beim Abmelden gelöscht wird. Die Sitzung endet nach 7 Tagen ohne Nutzung, spätestens 30 Tage nach der Anmeldung. Nach einer erfolgreichen Anmeldung speichert die Website im lokalen Speicher deines Browsers (<code>localStorage</code>) deine Account-ID, damit die nächste Anmeldung mit einer einzigen Passkey-Bestätigung auskommt. Die Account-ID ist kein Geheimnis. Dazu kommen deine Wahl von Farbschema und Sperrzeit. Bis die gewählte Sperrzeit ohne Nutzung verstrichen ist, liegt dort außerdem der Tresorschlüssel, verschlüsselt mit einem Schlüssel, den nur der Server und nur für deine laufende Sitzung herausgibt; so bleibt der Tresor beim Neuladen und in neuen Tabs entsperrt. Unverschlüsselte Schlüssel, die Sitzung und Werte deines Tresors speichert die Website dort nie. Beim Abmelden wird der verschlüsselte Tresorschlüssel gelöscht, und du kannst das Gerät vergessen; dann wird auch die Account-ID gelöscht. Die Website nutzt keine Tracking-, Analyse- oder Werbedienste.</p>
+<p>Nach der Anmeldung mit einem Passkey setzt die Website ein technisch notwendiges Sitzungs-Cookie (<code>__Host-hort</code>), das beim Abmelden gelöscht wird. Die Sitzung endet nach 7 Tagen ohne Nutzung, spätestens 30 Tage nach der Anmeldung. Nach einer erfolgreichen Anmeldung speichert die Website im lokalen Speicher deines Browsers (<code>localStorage</code>) deine Account-ID, damit die nächste Anmeldung mit einer einzigen Passkey-Bestätigung auskommt. Die Account-ID ist kein Geheimnis. Dazu kommen deine Wahl von Farbschema (<code>hort.theme</code>) und Sperrzeit. Bis die gewählte Sperrzeit ohne Nutzung verstrichen ist, liegt dort außerdem der Tresorschlüssel, verschlüsselt mit einem Schlüssel, den nur der Server und nur für deine laufende Sitzung herausgibt; so bleibt der Tresor beim Neuladen und in neuen Tabs entsperrt. Unverschlüsselte Schlüssel, die Sitzung und Werte deines Tresors speichert die Website dort nie. Beim Abmelden wird der verschlüsselte Tresorschlüssel gelöscht, und du kannst das Gerät vergessen; dann wird auch die Account-ID gelöscht. Die Website nutzt keine Tracking-, Analyse- oder Werbedienste.</p>
 
 <h2>4. Schriftarten und externe Ressourcen</h2>
 <p>Die Website verwendet die Schriftarten Geist und Geist Mono. Sie liegen auf dem Server von hort.pm. Die Website führt nur eigene Skripte von hort.pm aus und baut keine Verbindung zu externen Servern wie Google Fonts oder Content-Delivery-Netzwerken auf.</p>

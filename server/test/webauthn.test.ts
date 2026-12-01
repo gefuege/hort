@@ -137,8 +137,15 @@ describe("passkey login", () => {
     const res = await login(f, a);
     const cookie = res.headers.get("Set-Cookie")!;
     expect(cookie).toMatch(new RegExp(`^__Host-hort=${f.account}\\.[A-Za-z0-9_-]{43}; Max-Age=2592000; Path=/; Secure; HttpOnly; SameSite=Strict$`));
-    const listing = (await (await sessionFetch(cookieOf(res), "GET", "/api/v1/devices")).json()) as Listing;
+    const listing = (await (await sessionFetch(cookieOf(res), "GET", "/api/v1/devices")).json()) as Listing & {
+      rp_id?: string;
+      user_id?: string;
+      passkeys: Array<{ credential_id?: string; last_used_at: number | null }>;
+    };
     expect(listing.passkeys[0].last_used_at).toBeTypeOf("number");
+    expect(listing.rp_id).toBeTypeOf("string");
+    expect(listing.user_id).toBeTypeOf("string");
+    expect(listing.passkeys[0].credential_id).toBeTypeOf("string");
     // The DO keeps only the token hash.
     const token = cookieOf(res).split(".")[1];
     const stored = await runInDurableObject(env.ACCOUNT.getByName(f.account), (_i, state) =>
@@ -194,6 +201,7 @@ describe("passkey login", () => {
     const res = await sessionFetch(cookie, "DELETE", "/api/v1/session");
     expect(res.status).toBe(204);
     expect(res.headers.get("Set-Cookie")).toBe("__Host-hort=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Strict");
+    expect(res.headers.get("Clear-Site-Data")).toBe('"cookies", "cache"');
     expect((await sessionFetch(cookie, "GET", "/api/v1/devices")).status).toBe(401);
   });
 

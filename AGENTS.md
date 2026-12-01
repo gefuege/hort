@@ -1,5 +1,9 @@
 # Agents
 
+## Browser Support
+
+**Browser Support:** Baseline 2024+ / modern WebAuthn-PRF browsers; no external polyfills. Keep lightweight custom fallbacks (≤ 20 lines, zero dependencies) only where graceful degradation or Safari/Firefox parity requires it.
+
 ## Release
 
 GitHub Actions handle everything except npm on tag push: GoReleaser (binaries, Homebrew, Scoop, version from the tag) and the Docker image `ghcr.io/gefuege/hort`.
