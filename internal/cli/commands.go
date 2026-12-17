@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gefuege/hort/internal/pairing"
 	"github.com/gefuege/hort/internal/store"
 	"github.com/gefuege/hort/internal/vault"
 	"golang.org/x/term"
@@ -40,6 +42,11 @@ func readSecretKey(ref vault.VaultRef) ([]byte, error) {
 	if text == "" {
 		var err error
 		if text, err = vault.ReadSecretKeyFile(ref); err != nil {
+			if _, missing := os.Stat(ref.SecretKeyPath); os.IsNotExist(missing) {
+				if _, paired, _ := vault.BrowserPairingName(ref); paired {
+					return nil, errors.New("this browser-paired device does not store a Secret Key; use an unlocked browser or a device with the Secret Key for your Emergency Kit or a passphrase change, or set HORT_SECRET_KEY from your Emergency Kit")
+				}
+			}
 			return nil, err
 		}
 	}
@@ -49,17 +56,22 @@ func readSecretKey(ref vault.VaultRef) ([]byte, error) {
 // promptSecretKey reads the Secret Key for enroll from HORT_SECRET_KEY or the
 // terminal (no echo). A bad check symbol fails before any Argon2id work.
 func promptSecretKey() ([]byte, error) {
-	text := os.Getenv("HORT_SECRET_KEY")
-	if text == "" {
+	if text := os.Getenv("HORT_SECRET_KEY"); text != "" {
+		return vault.ParseSecretKey(strings.TrimSpace(text))
+	}
+	for {
 		fmt.Fprint(os.Stderr, "Enter Secret Key: ")
 		raw, err := term.ReadPassword(int(os.Stdin.Fd()))
 		fmt.Fprintln(os.Stderr)
 		if err != nil {
 			return nil, fmt.Errorf("reading Secret Key: %w", err)
 		}
-		text = string(raw)
+		key, err := vault.ParseSecretKey(strings.TrimSpace(string(raw)))
+		if !errors.Is(err, vault.ErrSecretKeyMistyped) || !term.IsTerminal(int(os.Stdin.Fd())) {
+			return key, err
+		}
+		fmt.Fprintln(os.Stderr, "Secret Key mistyped. Check it against your Emergency Kit and try again.")
 	}
-	return vault.ParseSecretKey(strings.TrimSpace(text))
 }
 
 // readNewPassphrase asks twice unless HORT_PASSPHRASE answers both prompts.
@@ -135,8 +147,8 @@ func CmdInit(server, name, invite string) error {
 	return nil
 }
 
-// CmdUnlock unwraps VK with the passphrase and the Secret Key.
-func CmdUnlock() error {
+// CmdUnlock opens the local vault with browser approval or the passphrase and Secret Key.
+func CmdUnlock(browser bool) error {
 	ref, err := vault.PrimaryRef()
 	if err != nil {
 		return err
@@ -153,8 +165,25 @@ func CmdUnlock() error {
 		fmt.Fprintln(os.Stderr, "Vault is already unlocked.")
 		return nil
 	}
-	if _, err := vault.ReadInfo(ref); err != nil {
+	info, err := vault.ReadInfo(ref)
+	if err != nil {
 		return err
+	}
+	// Explicit manual credentials keep recovery and offline scripts available.
+	if browser || os.Getenv("HORT_SECRET_KEY") == "" {
+		name, paired, err := vault.BrowserPairingName(ref)
+		if err != nil {
+			return err
+		}
+		if paired {
+			if !browser && !term.IsTerminal(int(os.Stdin.Fd())) {
+				return errors.New("this device unlocks through your browser; run `hort unlock` in a terminal or `hort unlock --browser`, or set HORT_SECRET_KEY and HORT_PASSPHRASE for offline unlock")
+			}
+			return unlockWithBrowser(ref, info, name)
+		}
+	}
+	if browser {
+		return errors.New("this vault was not browser-paired; run `hort unlock` with its passphrase and Secret Key")
 	}
 	secretKey, err := readSecretKey(ref)
 	if err != nil {
@@ -172,6 +201,32 @@ func CmdUnlock() error {
 		return err
 	}
 
+	fmt.Fprintln(os.Stderr, "Vault unlocked.")
+	return nil
+}
+
+// requestPairing is replaced only by tests that verify the CLI's trust boundary.
+var requestPairing = pairing.Request
+
+func unlockWithBrowser(ref vault.VaultRef, info vault.VaultInfo, name string) error {
+	accountID, vk, err := requestPairing(info.Server, name, "unlock", vault.FormatAccountID(info.AccountID))
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(accountID, info.AccountID) {
+		return errors.New("browser approval belongs to a different account")
+	}
+	// Opening authenticates both the body and its header with the returned key.
+	data, acct, err := vault.OpenAccount(ref, vk)
+	if err != nil {
+		return fmt.Errorf("browser approval did not unlock this vault: %w", err)
+	}
+	if !bytes.Equal(acct.ID, accountID) || acct.Server != info.Server || data.Device.Name != name {
+		return errors.New("the local vault changed during browser approval; run `hort unlock` again")
+	}
+	if err := vault.SaveSessionFor(ref, vk); err != nil {
+		return err
+	}
 	fmt.Fprintln(os.Stderr, "Vault unlocked.")
 	return nil
 }

@@ -28,6 +28,16 @@ Invitations. With the Worker secret `ADMIN_TOKEN` set, registration is invite-on
 - `Hort-Admin-Token` is compared with `ADMIN_TOKEN` in constant time; missing or wrong → 403. Operator calls count against 30 per minute per IP before the comparison.
 - `POST /accounts` while `ADMIN_TOKEN` is set: without `Hort-Invite` → 403 naming `--invite`; a malformed, unknown, used or revoked code → 403 `this invitation is not valid or was already used; ask the person who invited you for a new invite link`. The account DO spends the code only after the AK signature verified, so an unauthenticated request cannot burn it. Spending binds the code to the account ID: the same account may spend it again (a retried registration), any other account gets the 403. A replay of an existing account with the same AK answers 200 and spends nothing.
 
+Browser pairing uses unpadded base64url and a five-minute, single-use relay. The CLI generates a fresh P-256 key and puts its uncompressed public key followed by UTF-8 JSON (`name`, `action`, `account`) in the fragment of `/devices#pair=…`. Only the SHA-256 digest of those bytes goes to the relay as `id`. The user compares the terminal with the browser by entering the first four digest bytes (big-endian, modulo one million, zero-padded). This code helps identify the request. Anyone with the link can compute it. Only approve links you opened from your own terminal.
+
+| Method and path | Auth | Body → response |
+|---|---|---|
+| `POST /pair/start` | rate-limited per IP | `{id}` → 201 |
+| `POST /pair/approve` | passkey session + CSRF | `{id, box}` → 204, duplicate → 409 |
+| `POST /pair/poll` | possession of id | `{id}` → 204 while pending, 200 `{box}` once, expired or consumed → 410. Wait two seconds between polls. |
+
+The browser uses ephemeral P-256 ECDH with the CLI public key. HKDF-SHA-256 derives 32 bytes with the request digest as salt and `hort/pair/v1` as info. The box contains the browser public key (65 bytes), random nonce (12 bytes) and AES-256-GCM ciphertext with tag (64 bytes). The plaintext is the account ID followed by the vault key, with the request digest as additional authenticated data. The CLI verifies the signed account slot before normal device registration. On unlock it authenticates the existing local vault instead.
+
 Revisions (contract §6.3, §6.6). The server stores each revision as an opaque envelope `ct` (nonce, AES-256-GCM ciphertext and tag under a key only devices hold) and orders them by `seq`, which is transport only.
 
 | Method and path | Auth | Body → response |

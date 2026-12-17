@@ -265,6 +265,16 @@ code{font-family:var(--f-mono);font-size:.92em}
 .acct{display:flex;align-items:center;gap:6px;color:var(--ink);white-space:nowrap}
 .acct .dot{width:7px;height:7px;border-radius:50%;background:var(--accent2)}
 .acct.locked .dot{background:var(--accent)}
+.acct-wrap{position:relative;display:inline-flex}
+.acct-copy{opacity:0}
+.acct-wrap:hover .acct-copy,.acct-wrap:focus-within .acct-copy{opacity:1}
+.acct-tip{display:none;position:absolute;top:calc(100% + 6px);right:0;z-index:20;padding:7px 10px;background:var(--win);color:var(--ink);border:1px solid var(--line-strong);white-space:nowrap;box-shadow:2px 2px 0 var(--win-shadow)}
+.acct-wrap:hover .acct-tip,.acct-wrap:focus-within .acct-tip{display:block}
+.pairing{margin-top:12px}
+.pairing p{margin:8px 0}
+.pairing form{margin-top:16px}
+.pairing input[name=pairing_link]{display:block;max-width:100%}
+.pairing input[name=pairing_code]{display:block;width:10ch;letter-spacing:.14em}
 .tlink{display:inline-flex;align-items:center;min-inline-size:24px;min-block-size:24px;font:500 12px var(--f-mono);color:var(--muted);background:none;border:0;padding:2px 4px;cursor:pointer;text-decoration:underline dotted var(--line-strong);text-underline-offset:3px;white-space:nowrap}
 .tlink:hover,.tlink[aria-expanded="true"]{color:var(--ink);text-decoration:underline solid var(--accent)}
 .lock-wrap{position:relative;display:inline-flex}
@@ -607,6 +617,7 @@ dialog::backdrop{overflow:hidden;overscroll-behavior:contain;background:color-mi
 }
 @media (max-width:760px){
   .session{flex-basis:100%}
+  .acct-tip{left:0;right:auto}
   main.console{padding:16px 16px 40px}
   .console .win{min-height:60vh}
   .console .win-bar{padding-left:8px}

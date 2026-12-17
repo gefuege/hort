@@ -8,6 +8,8 @@ export const LIMITS = {
   write: [60, 60], // writes per device (or "ak" or "session") and account
   login: [30, 60], // passkey login options and verify calls per IP
   share: [30, 60], // recipient share calls (open, delete, answer) per IP
+  pairStart: [10, 60], // new pairings per IP
+  pair: [90, 60], // approve/poll calls per IP; polls also have a per-ID interval
   admin: [30, 60], // operator calls (invitations) per IP
 } as const;
 

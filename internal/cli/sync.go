@@ -15,6 +15,7 @@ import (
 
 	"github.com/gefuege/hort/internal/api"
 	"github.com/gefuege/hort/internal/vault"
+	"golang.org/x/term"
 )
 
 // syncLimit bounds the automatic sync around reads and writes (contract §4):
@@ -450,8 +451,9 @@ func CmdSync(jsonOutput bool, invite string) error {
 // enrollExists is the refusal of §4 for any existing vault.enc.
 const enrollExists = "a vault already exists here; enroll only on a device without one. To bring a v3 vault along, run `hort migrate` on one device and enroll the others fresh after moving `~/.hort/vault.enc` away"
 
-// CmdEnroll adds this device to an existing account (§5.3).
-func CmdEnroll(accountIDText, server, name string) error {
+// CmdEnroll adds this device to an existing account (§5.3). With no account ID,
+// a terminal guides the user through browser approval or Emergency Kit entry.
+func CmdEnroll(accountIDText, server, name string, browser bool) error {
 	ref, err := vault.PrimaryRef()
 	if err != nil {
 		return err
@@ -464,33 +466,63 @@ func CmdEnroll(accountIDText, server, name string) error {
 	if err := vault.CheckNewVault(ref); err != nil {
 		return err
 	}
-	accountID, err := vault.ParseAccountID(accountIDText)
-	if err != nil {
-		return err
-	}
 	if server == "" {
 		server = vault.DefaultServer
 	}
 	if err := vault.CheckServerURL(server); err != nil {
 		return err
 	}
+	if browser && accountIDText != "" {
+		return errors.New("use `hort enroll --browser` without an account ID, or `hort enroll ACCOUNT_ID` for manual enrollment")
+	}
+	if accountIDText == "" && !browser {
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			return errors.New("run `hort enroll` in a terminal, `hort enroll --browser` for browser approval, or `hort enroll ACCOUNT_ID` with your Emergency Kit")
+		}
+		accountIDText, name, browser, err = promptEnrollment(os.Stdin, os.Stderr, name)
+		if err != nil {
+			return err
+		}
+	}
 	if name == "" {
-		name = defaultDeviceName()
+		if browser {
+			name = enrollmentDeviceName()
+		} else {
+			name = defaultDeviceName()
+		}
 	}
-	secretKey, err := promptSecretKey()
-	if err != nil {
-		return err
+	var accountID, vk, secretKey []byte
+	if browser {
+		accountID, vk, err = requestPairing(server, name, "enroll", "")
+		if err != nil {
+			return err
+		}
+	} else {
+		accountID, err = parseEnrollmentAccountID(accountIDText)
+		if err != nil {
+			return err
+		}
+		secretKey, err = promptSecretKey()
+		if err != nil {
+			return err
+		}
 	}
-	pass, err := ReadPassphrase("Enter passphrase: ")
-	if err != nil {
-		return err
-	}
+	// Never trust the approval response alone: authenticate VK against the
+	// existing account key and signed slot before creating a device or file.
 	akPub, s, err := api.FetchSlot(server, accountID)
 	if err != nil {
 		return fmt.Errorf("fetching the account's passphrase slot: %w", err)
 	}
 	slot := vault.Slot{Version: s.Version, Bytes: s.Bytes, AKSig: s.AKSig}
-	vk, err := vault.OpenServerSlot(accountID, slot, akPub, string(pass), secretKey)
+	if browser {
+		err = vault.VerifyServerSlot(accountID, slot, akPub, vk)
+	} else {
+		var pass []byte
+		pass, err = ReadPassphrase("Enter passphrase: ")
+		if err == nil {
+			vk, err = vault.OpenServerSlot(accountID, slot, akPub, string(pass), secretKey)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -526,6 +558,9 @@ func CmdEnroll(accountIDText, server, name string) error {
 	}
 	writeLastSync(ref)
 	fmt.Fprintf(os.Stderr, "Device %q enrolled and unlocked; %d revisions pulled.\n", name, added)
+	if browser {
+		fmt.Fprintln(os.Stderr, "After `hort lock`, approve `hort unlock` in your browser again. This device does not store a Secret Key; keep your Emergency Kit for offline recovery.")
+	}
 	return nil
 }
 

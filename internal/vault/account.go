@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -112,14 +113,23 @@ func OpenServerSlot(accountID []byte, s Slot, akPub []byte, passphrase string, s
 	if err != nil {
 		return nil, err
 	}
-	keys, err := DeriveAccountKeys(vk, accountID)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkSlotSig(accountID, s, keys.AK, akPub); err != nil {
+	if err := VerifyServerSlot(accountID, s, akPub, vk); err != nil {
 		return nil, err
 	}
 	return vk, nil
+}
+
+// VerifyServerSlot checks that a received vault key belongs to the account and
+// authenticates its passphrase slot before browser enrollment writes anything.
+func VerifyServerSlot(accountID []byte, s Slot, akPub, vk []byte) error {
+	if _, err := slotHeader(accountID, s); err != nil {
+		return err
+	}
+	keys, err := DeriveAccountKeys(vk, accountID)
+	if err != nil {
+		return err
+	}
+	return checkSlotSig(accountID, s, keys.AK, akPub)
 }
 
 // checkSlotSig accepts a server slot only if the server's ak_pub is the AK
@@ -190,7 +200,7 @@ func CheckNewVault(ref VaultRef) error {
 	}
 	// A vault moved away still needs its Secret Key, and its backup would be
 	// replaced by the first save of the new vault.
-	for _, path := range []string{ref.SecretKeyPath, BackupPathFor(ref)} {
+	for _, path := range []string{ref.SecretKeyPath, BackupPathFor(ref), browserPairingPath(ref)} {
 		if _, err := os.Lstat(path); err == nil {
 			return fmt.Errorf("%s exists and may belong to a vault moved away; remove it only if no vault uses it, then try again", path)
 		} else if !os.IsNotExist(err) {
@@ -202,7 +212,7 @@ func CheckNewVault(ref VaultRef) error {
 
 // WriteEnrolledVault writes an enrolled device's vault with the server slot
 // and the pulled body: the Secret Key file first, then vault.enc (§5.3 step 6,
-// §9.1). The caller saves the session.
+// §9.1). A nil Secret Key records browser pairing instead. The caller saves the session.
 func WriteEnrolledVault(ref VaultRef, server string, accountID []byte, s Slot, vk, secretKey []byte, data *VaultData) error {
 	if err := CheckServerURL(server); err != nil {
 		return err
@@ -231,13 +241,56 @@ func WriteEnrolledVault(ref VaultRef, server string, accountID []byte, s Slot, v
 	if err := CheckNewVault(ref); err != nil {
 		return err
 	}
-	if err := writeSecretKeyFile(ref, secretKey); err != nil {
+	if secretKey == nil {
+		marker, err := json.Marshal(browserPairing{AccountID: FormatAccountID(accountID), Server: server, Name: data.Device.Name})
+		if err != nil {
+			return err
+		}
+		if err := writeFileAtomic(browserPairingPath(ref), marker, 0600); err != nil {
+			return fmt.Errorf("recording browser pairing: %w", err)
+		}
+	} else if err := writeSecretKeyFile(ref, secretKey); err != nil {
 		return err
 	}
 	if err := writeFileAtomic(ref.Path, file, 0600); err != nil {
 		return fmt.Errorf("writing vault: %w", err)
 	}
 	return nil
+}
+
+// browserPairing is local device state, never synced and never a source of key
+// material. It distinguishes intentional browser pairing from a lost Secret Key.
+type browserPairing struct {
+	AccountID string `json:"account_id"`
+	Server    string `json:"server"`
+	Name      string `json:"name"`
+}
+
+func browserPairingPath(ref VaultRef) string { return ref.Path + ".browser-pairing" }
+
+// BrowserPairingName reports a browser-paired device only when its saved account
+// and server still match the local header. It is routing state, not authority:
+// the caller must authenticate the local vault with the browser's returned key.
+func BrowserPairingName(ref VaultRef) (string, bool, error) {
+	raw, err := os.ReadFile(browserPairingPath(ref))
+	if os.IsNotExist(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("reading browser pairing: %w", err)
+	}
+	var marker browserPairing
+	if err := strictJSON(raw, &marker); err != nil {
+		return "", false, fmt.Errorf("invalid browser pairing record: %w", err)
+	}
+	info, err := ReadInfo(ref)
+	if err != nil {
+		return "", false, err
+	}
+	if marker.AccountID != FormatAccountID(info.AccountID) || marker.Server != info.Server {
+		return "", false, errors.New("browser pairing record does not match this vault's account and server; restore the matching vault and record, or unlock with HORT_SECRET_KEY and HORT_PASSPHRASE")
+	}
+	return marker.Name, true, nil
 }
 
 // Pulled is one revision decrypted from the server.

@@ -72,10 +72,10 @@ hort status        # shows the server this vault uses
 Add another device to the same account:
 
 ```bash
-hort enroll <account-id> --server https://hort.example.com
+hort enroll --server https://hort.example.com
 ```
 
-It asks for the Secret Key and the passphrase and refuses if `~/.hort/vault.enc` already exists.
+Confirm the device name and open the pairing link on your own server. In the unlocked web app, enter the six digits from your terminal and approve the device. Run `hort unlock` to repeat browser approval after locking. For manual enrollment, choose manual and enter the full account ID, Secret Key and passphrase. Both methods refuse to overwrite an existing vault.
 
 ## 6. The web app
 

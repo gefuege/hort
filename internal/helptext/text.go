@@ -33,8 +33,9 @@ MANAGE:
                                          Create a new vault: account, Secret Key and passphrase.
                                          Prints the Emergency Kit and, on a terminal, waits until
                                          you type the last group of the Secret Key back.
-  hort unlock                            Unlock the vault with your passphrase; the Secret Key
-                                         comes from ~/.hort/secret-key
+  hort unlock [--browser]                 Unlock a browser-paired device through your browser.
+                                         Other devices use the passphrase and ~/.hort/secret-key.
+                                         --browser allows approval with redirected input.
   hort lock                              Lock the vault (clears the session key)
   hort kit                               Print the Emergency Kit again (needs an unlocked vault)
   hort passphrase                        Set a new passphrase, keeping the Secret Key; other
@@ -51,10 +52,16 @@ SYNC AND DEVICES:
                                          the server answers). A server that only takes
                                          invited accounts needs --invite with the code from
                                          your invite link on init or that first run.
-  hort enroll <account-id> [--server <url>] [--name <n>]
-                                         Add this device to an existing account. Asks for the
-                                         Secret Key and the passphrase, then pulls the vault.
+  hort enroll [<account-id>] [--server <url>] [--name <n>] [--browser]
+                                         With no Account ID, choose a device name and connect
+                                         through your browser (default) or your Emergency Kit.
+                                         With an Account ID, asks for Secret Key and passphrase;
+                                         HORT_SECRET_KEY and HORT_PASSPHRASE support scripts.
+                                         --browser also works with redirected input.
                                          Refuses if ~/.hort/vault.enc exists.
+                                         Browser pairing stores no Secret Key. After locking,
+                                         approve unlock in your browser again; keep your
+                                         Emergency Kit for offline recovery.
   hort devices [--json]                  List the devices and passkeys of this account
   hort devices revoke <device-id>        End a device's server access; not this device.
                                          Revoking does not protect against anyone who already
@@ -210,10 +217,11 @@ const RecoveryText = `What can and cannot be recovered.
 
   Lost or compromised     Still available         Outcome
   ----------------------  ----------------------  ------------------------------------------
-  Passphrase              an unlocked device      'hort passphrase' sets a new one
+  Passphrase              an unlocked device      With your Secret Key, 'hort passphrase'
+                          and your Secret Key     sets a new one
   Passphrase              a passkey that          hort.pm unlocks with the passkey.
                           unlocks the vault       With your Secret Key, set a new passphrase
-  Secret Key              an unlocked device      'hort kit' prints it again
+  Secret Key              a device storing it     'hort kit' prints it again
   A locked device was     anything                'hort devices revoke <id>' ends its server
   lost                                            access. A thief still needs the passphrase
                                                   to read the copied vault file.
@@ -224,6 +232,11 @@ const RecoveryText = `What can and cannot be recovered.
   unlocked device, a                              except a new account: run 'hort init' on a
   leaked session file)                            clean device, set the values again and
                                                   rotate the exposed secrets at their source.
+
+Browser-paired CLI devices store no Secret Key. After locking, they need browser
+approval again. They cannot reconstruct an Emergency Kit or change the passphrase
+without your Secret Key. HORT_SECRET_KEY and HORT_PASSPHRASE from your Emergency Kit
+allow offline unlock, including on a browser-paired device.
 
 Keep the Emergency Kit (Secret Key and account) somewhere safe and separate from
 the passphrase. Whoever holds both can read everything.

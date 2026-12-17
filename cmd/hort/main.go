@@ -170,14 +170,17 @@ func main() {
 	initCmd.Flags().String("invite", "", "Invitation code from your invite link, for a server that needs one")
 	root.AddCommand(initCmd)
 
-	root.AddCommand(&cobra.Command{
+	unlockCmd := &cobra.Command{
 		Use:   "unlock",
-		Short: "Unlock the vault with your passphrase and Secret Key",
+		Short: "Unlock through browser approval or your passphrase and Secret Key",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return cli.CmdUnlock()
+			browser, _ := cmd.Flags().GetBool("browser")
+			return cli.CmdUnlock(browser)
 		},
-	})
+	}
+	unlockCmd.Flags().Bool("browser", false, "Allow browser approval when input is redirected (browser-paired vaults)")
+	root.AddCommand(unlockCmd)
 
 	root.AddCommand(&cobra.Command{
 		Use:   "lock",
@@ -240,17 +243,30 @@ func main() {
 	root.AddCommand(syncCmd)
 
 	enrollCmd := &cobra.Command{
-		Use:   "enroll ACCOUNT_ID",
-		Short: "Add this device to an existing account (needs no vault here)",
-		Args:  cobra.ExactArgs(1),
+		Use:   "enroll [ACCOUNT_ID]",
+		Short: "Connect this device through your browser or Emergency Kit",
+		Long: `Run hort enroll to choose a device name and pair through your browser.
+Enter the six-digit code from this terminal in your unlocked Hort account.
+After locking, run hort unlock to approve access in the browser again.
+
+For manual enrollment, run hort enroll ACCOUNT_ID with your Secret Key and
+passphrase. Click the abbreviated account ID in the web app to copy all 26
+characters, or run hort status on an existing device.`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			server, _ := cmd.Flags().GetString("server")
 			name, _ := cmd.Flags().GetString("name")
-			return cli.CmdEnroll(args[0], server, name)
+			browser, _ := cmd.Flags().GetBool("browser")
+			accountID := ""
+			if len(args) == 1 {
+				accountID = args[0]
+			}
+			return cli.CmdEnroll(accountID, server, name, browser)
 		},
 	}
 	enrollCmd.Flags().String("server", "", "Sync server URL (default https://hort.pm)")
-	enrollCmd.Flags().String("name", "", "Name of this device (default <os>-<4 random chars>)")
+	enrollCmd.Flags().String("name", "", "Device name (interactive/browser default: hostname; manual default: <os>-<4 random chars>)")
+	enrollCmd.Flags().Bool("browser", false, "Connect through browser approval, including when input is redirected")
 	root.AddCommand(enrollCmd)
 
 	inviteCmd := &cobra.Command{

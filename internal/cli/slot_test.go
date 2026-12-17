@@ -202,7 +202,7 @@ func TestPassphraseAfterAnotherDeviceSetTheSameVersion(t *testing.T) {
 func TestEnrollChecksTheServerURLFirst(t *testing.T) {
 	use(t, t.TempDir())
 	t.Setenv("HORT_SECRET_KEY", "x")
-	err := CmdEnroll(strings.Repeat("0", 26), "http://hort.example", "dev")
+	err := CmdEnroll(strings.Repeat("0", 26), "http://hort.example", "dev", false)
 	if err == nil || !strings.Contains(err.Error(), "https") {
 		t.Fatalf("enroll over http: %v", err)
 	}

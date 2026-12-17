@@ -5,7 +5,7 @@ import {
   type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import { DurableObject } from "cloudflare:workers";
-import { consumeChallenge, issueChallenge } from "./challenge";
+import { consumeChallenge, issueChallenge, pairStub } from "./challenge";
 import { asObject, fail, json, parseObject } from "./http";
 import { INVITE_INVALID, invitationsStub } from "./invitations";
 import { rateLimit } from "./rate-limiter";
@@ -241,6 +241,14 @@ export class Account extends DurableObject<Env> {
       this.sql.exec("UPDATE devices SET last_seen_at = ? WHERE id = ?", now(), req.device);
     }
     return { account };
+  }
+
+  // The Worker checks CSRF and validates the opaque box. Only a live browser
+  // session can approve a pairing; the relay never receives its account ID.
+  async approvePair(req: SessionAuth, id: string, box: string): Promise<Response> {
+    const auth = await this.authenticate(req, true);
+    if (auth instanceof Response) return auth;
+    return pairStub(this.env, id).pairApprove(box);
   }
 
   // POST /api/v1/accounts (contract §5.1). The Worker has checked the

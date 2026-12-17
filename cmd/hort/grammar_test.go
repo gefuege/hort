@@ -282,3 +282,10 @@ func TestCLIMigrateFields(t *testing.T) {
 		t.Fatalf("second migrate-fields output: %+v", res2)
 	}
 }
+
+func TestCLIEnrollOffersTerminalAndShortIDGuidance(t *testing.T) {
+	home := t.TempDir()
+	wantError(t, hort(t, home, "enroll"), 1, "run `hort enroll` in a terminal")
+	wantError(t, hort(t, home, "enroll", "ABCD1234"), 1, "full 26-character Account ID")
+	wantError(t, hort(t, home, "enroll", "ABCD1234", "--browser"), 1, "without an account ID")
+}

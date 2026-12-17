@@ -3,7 +3,9 @@ package vault
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -134,5 +136,59 @@ func TestReplaceSlotTakesOnlyANewerSignedSlot(t *testing.T) {
 		if vk, err := UnlockVault(ref, []byte("new"), nv.SecretKey); err != nil || !bytes.Equal(vk, nv.VK) {
 			t.Fatalf("new passphrase on %s: %v", ref.Path, err)
 		}
+	}
+}
+
+func TestEnrolledVaultBrowserMarkerAndManualSecretKey(t *testing.T) {
+	setHomeDir(t, t.TempDir())
+	nv := testCreate(t, primaryRefOrFatal(t), "pass")
+	_, account, err := OpenAccount(primaryRefOrFatal(t), nv.VK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, browser := range []bool{false, true} {
+		t.Run(fmt.Sprintf("browser=%v", browser), func(t *testing.T) {
+			setHomeDir(t, t.TempDir())
+			ref := primaryRefOrFatal(t)
+			body, err := NewBody("enrolled")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sk := nv.SecretKey
+			if browser {
+				sk = nil
+			}
+			if err := WriteEnrolledVault(ref, account.Server, account.ID, account.Slot, nv.VK, sk, body); err != nil {
+				t.Fatal(err)
+			}
+			name, paired, err := BrowserPairingName(ref)
+			if err != nil || paired != browser || (browser && name != "enrolled") {
+				t.Fatalf("pairing record: %q, %v, %v", name, paired, err)
+			}
+			if browser {
+				if _, err := os.Stat(ref.SecretKeyPath); !os.IsNotExist(err) {
+					t.Fatalf("browser stored Secret Key: %v", err)
+				}
+				// The marker must never reveal either secret key, even though its
+				// account, server and device label are deliberately public.
+				raw, err := os.ReadFile(browserPairingPath(ref))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bytes.Contains(raw, []byte(FormatSecretKey(nv.SecretKey))) || bytes.Contains(raw, []byte(hex.EncodeToString(nv.VK))) {
+					t.Fatal("marker leaked a key")
+				}
+				if err := os.Remove(ref.Path); err != nil {
+					t.Fatal(err)
+				}
+				if err := CheckNewVault(ref); err == nil {
+					t.Fatal("overwrote a pairing record left by a moved vault")
+				}
+			} else {
+				if _, err := ReadSecretKeyFile(ref); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }

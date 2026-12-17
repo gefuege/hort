@@ -44,6 +44,8 @@ import { REQUEST_PATH, requestView } from "./request-view";
 import { SHARE_PATH, shareView } from "./share-view";
 import { forgetVault, vaultView } from "./vault-view";
 import { devicesView } from "./devices-view";
+import { takePairingFragment } from "./pair-core";
+import { pairingView } from "./pair-view";
 import { confirmDialog, createStatus, setFieldInvalid, type StatusOut } from "./ui";
 
 // ---------------------------------------------------------------------------
@@ -52,6 +54,7 @@ import { confirmDialog, createStatus, setFieldInvalid, type StatusOut } from "./
 type Unlocked = { accountId: Uint8Array; vk: Uint8Array; keys: AccountKeys };
 let unlocked: Unlocked | null = null;
 let signedIn = false;
+let pendingPair = takePairingFragment(location, history);
 // Kit values typed for a kit unlock, kept for printing the kit in the access view.
 let kit: { accountId: string; secretKey: string } | null = null;
 
@@ -556,7 +559,7 @@ const viewOf = (path: string): View | null =>
 
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && t.matches("input, textarea, select");
 // Devices needs only a session, so a user whose passkey cannot unlock the vault can still revoke a lost device.
-const sessionOnly = (view: View) => !unlocked && signedIn && view === "devices";
+const sessionOnly = (view: View) => !unlocked && signedIn && view === "devices" && pendingPair === null;
 // Unlocked with the Emergency Kit alone: this browser has no session, so vault and devices stay shut until a passkey is used.
 const kitLocked = (view: View) => !!unlocked && !signedIn && (view === "vault" || view === "devices");
 
@@ -665,11 +668,20 @@ function sessionBar(): void {
   const id = account ? accountIdEncode(account) : signedInLocked ?? "";
   const signOutLink = h("button", { class: "tlink", type: "button" }, "sign out");
   signOutLink.addEventListener("click", () => void signOut());
+  const accountTip = h("span", { class: "acct-tip", id: "account-copy-tip", role: "tooltip" }, id);
+  const accountButton = h("button", { class: `acct tlink${unlocked ? "" : " locked"}`, type: "button", "aria-label": `Copy account ID ${id}`, "aria-describedby": accountTip.id }, h("span", { class: "dot", "aria-hidden": "true" }), id.slice(0, 8) + (id.length > 8 ? "…" : ""), h("span", { class: "acct-copy", "aria-hidden": "true" }, "⧉"));
+  const copied = h("span", { class: "visually-hidden", role: "status" });
+  accountButton.addEventListener("click", () => {
+    void navigator.clipboard.writeText(id).then(() => {
+      accountTip.textContent = copied.textContent = "Copied!";
+      window.setTimeout(() => { accountTip.textContent = id; copied.textContent = ""; }, 1800);
+    }, () => { flash("Could not copy the account ID.", "error"); });
+  });
   el.replaceChildren(
     h(
       "span",
       { class: "status-line" },
-      h("span", { class: `acct${unlocked ? "" : " locked"}`, title: `Account ID ${id}` }, h("span", { class: "dot", "aria-hidden": "true" }), id.slice(0, 8) + (id.length > 8 ? "…" : "")),
+      h("span", { class: "acct-wrap" }, accountButton, accountTip, copied),
       h("span", { class: "sep", "aria-hidden": "true" }, "·"),
       !unlocked || keepsUnlock() ? lockMenu() : h("span", {}, "locks when the tab closes"),
       h("span", { class: "sep", "aria-hidden": "true" }, "·"),
@@ -870,7 +882,7 @@ function kitView(body: HTMLElement, view: View): void {
       keyInput.value = "";
       kitOpen = false;
       signedInLocked = null;
-      if (view === "request") return render(location.pathname, true);
+      if (view === "request" || (view === "devices" && pendingPair !== null)) return render(location.pathname, true);
       notice = { text: signedIn ? "Unlocked with your Emergency Kit." : "Unlocked with your Emergency Kit. Register a passkey to sign in on this device.", kind: "ok" };
       navigate("/access");
     } catch (err) {
@@ -1146,6 +1158,18 @@ function render(path = location.pathname, focusView = false): void {
       ok,
       login: (into) => (sessionEnded(), signInBlock(into, () => render(location.pathname, true), "Sign in with your passkey to see the devices and passkeys of this account.")),
       addPasskey: () => go("access"),
+      pairing: pendingPair !== null,
+      addDevice: (into) => pairingView(into, {
+        h, api, messageOf,
+        unlocked: () => signedIn ? unlocked : null,
+        token: pendingPair,
+        origin: location.origin,
+        open: (token) => { pendingPair = token; render(location.pathname, true); },
+        close: (text, kind) => { pendingPair = null; notice = { text, kind }; render(location.pathname, true); },
+        unlock: () => render(location.pathname, true),
+        sessionLost: sessionEnded,
+      }),
+      notice: first ?? undefined,
     });
   else if (view === "request")
     run = requestView(
@@ -1234,8 +1258,15 @@ window.addEventListener("popstate", () => {
   help = false;
   render(location.pathname, true);
 });
+window.addEventListener("hashchange", () => {
+  const token = takePairingFragment(location, history);
+  if (token === null) return;
+  pendingPair = token;
+  help = false;
+  render(location.pathname, true);
+});
 // Wipes memory only; the kept unlock in browser storage is what lets a reload reopen the vault.
-window.addEventListener("pagehide", forget);
+window.addEventListener("pagehide", () => { pendingPair = null; forget(); });
 
 // Reopens a kept unlock, then renders. "Unlocking …" shows while that runs.
 async function start(): Promise<void> {

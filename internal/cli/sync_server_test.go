@@ -69,12 +69,12 @@ func TestServerSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	use(t, occupied)
-	if err := CmdEnroll(accountID, srv.URL, "dev-x"); err == nil || err.Error() != enrollExists {
+	if err := CmdEnroll(accountID, srv.URL, "dev-x", false); err == nil || err.Error() != enrollExists {
 		t.Fatalf("enroll over a vault: %v", err)
 	}
 
 	use(t, b)
-	if err := CmdEnroll(accountID, srv.URL, "dev-b"); err != nil {
+	if err := CmdEnroll(accountID, srv.URL, "dev-b", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -168,7 +168,7 @@ func TestServerSync(t *testing.T) {
 
 	// A third device: each other device notices it once, and its revocation once.
 	use(t, c)
-	must(t, CmdEnroll(accountID, srv.URL, "dev-c"))
+	must(t, CmdEnroll(accountID, srv.URL, "dev-c", false))
 	cID := body(t, c).Device.ID
 	mark = errs.mark()
 	use(t, b)

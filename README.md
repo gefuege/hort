@@ -174,7 +174,7 @@ hort delete db-login password                      # one field
 ### Lock and unlock
 
 ```bash
-hort unlock    # passphrase, plus the Secret Key from ~/.hort/secret-key
+hort unlock    # browser approval on paired devices, passphrase on other devices
 hort lock      # clear the session key
 hort passphrase  # set a new passphrase, keeping the Secret Key
 hort kit       # print the Emergency Kit again
@@ -188,7 +188,13 @@ Sync goes through the Hort server: hort.pm (EU, Cloudflare) or your own. The ser
 hort sync          # sync now, without a time limit; the first run registers the account
 ```
 
-To add another device, run this on the new machine:
+On the new machine, run `hort enroll`. Confirm or change the device name, then press Enter for browser pairing. In your unlocked Hort account, check the device name, enter the six digits from your own terminal and click **Allow device**. Never approve a link or code sent by someone else. Approval gives that device access to every secret.
+
+If the browser does not open, follow the printed link or paste it under **Devices → Add device** in a signed-in browser. The request expires after five minutes. For a self-hosted server, use `hort enroll --server https://hort.example.com`.
+
+A paired device receives the vault key encrypted for that CLI session. It does not receive your Secret Key. After `hort lock`, run `hort unlock` and approve in the browser again. Keep your Emergency Kit for offline recovery. To unlock offline with just your passphrase on a new machine, choose **manual** during enrollment instead.
+
+For manual enrollment, click the abbreviated account ID in the web app to copy the full ID, or run `hort status` on an existing device.
 
 ```bash
 hort enroll <account-id>     # asks for Secret Key and passphrase, then pulls the vault

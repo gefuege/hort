@@ -14,6 +14,9 @@ export type Host = {
   // The server refused the session: renders passkey sign-in into `into`.
   login: (into: HTMLElement) => void;
   addPasskey?: () => void;
+  addDevice?: (into: HTMLElement) => void | Promise<void>;
+  pairing?: boolean;
+  notice?: { text: string; kind?: "ok" | "error" };
 };
 
 type Item = { id: string; created_at: number; revoked_at: number | null };
@@ -95,6 +98,15 @@ export async function devicesView(body: HTMLElement, host: Host): Promise<void> 
     "aria-label": "Filter devices and passkeys",
   });
   const groups = h("div", {});
+  const pairing = h("div", {});
+  let pairingOpen = Boolean(host.pairing);
+  const addDevice = host.addDevice ? h("button", { class: "tbtn", type: "button", "aria-expanded": String(pairingOpen), onclick: () => {
+    pairingOpen = !pairingOpen;
+    addDevice?.setAttribute("aria-expanded", String(pairingOpen));
+    pairing.hidden = !pairingOpen;
+    if (pairingOpen) void host.addDevice?.(pairing);
+  } }, "+ Add device") : null;
+  pairing.hidden = !pairingOpen;
   const out = createStatus(h);
   const say = (text: string, kind?: "error" | "ok") => out.set(text, kind);
   const changes = notices(list);
@@ -176,7 +188,8 @@ export async function devicesView(body: HTMLElement, host: Host): Promise<void> 
     if (selected && !shown.includes(selected)) selected = null;
     const none = filter.value.trim() ? ["Nothing matches."] : null;
     groups.replaceChildren(
-      ...group("device", ["name", "added", "last seen", "state"], none ?? ["No devices. Run ", h("code", {}, "hort init"), " on a computer to add one."]),
+      ...group("device", ["name", "added", "last seen", "state"], none ?? ["No devices."]),
+      ...(addDevice ? [h("div", { class: "row-actions" }, addDevice), pairing] : []),
       ...group("passkey", ["passkey", "unlocks vault", "added", "last used", "state"], none ?? ["No passkeys. Add one under access (", h("code", {}, "g a"), ")."]),
     );
   }
@@ -223,7 +236,7 @@ export async function devicesView(body: HTMLElement, host: Host): Promise<void> 
     if (!active()) return document.removeEventListener("keydown", onKey);
     if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
     const t = e.target as HTMLElement;
-    if (t !== document.body && !root.contains(t)) return;
+    if (pairing.contains(t) || (t !== document.body && !root.contains(t))) return;
     const i = selected ? shown.indexOf(selected) : -1;
     const key = e.key;
     if (t === filter) {
@@ -260,6 +273,8 @@ export async function devicesView(body: HTMLElement, host: Host): Promise<void> 
   document.addEventListener("keydown", onKey);
   body.replaceChildren(root);
   draw();
+  if (host.notice) say(host.notice.text, host.notice.kind);
+  if (pairingOpen) await host.addDevice?.(pairing);
 
   const pkc = (globalThis as { PublicKeyCredential?: { getClientCapabilities?: () => Promise<Record<string, boolean | undefined>> } }).PublicKeyCredential;
   if (host.addPasskey && pkc?.getClientCapabilities) {

@@ -1,7 +1,7 @@
 import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
 import npmPackage from "../../npm/package.json";
 import { ciphertext, MAX_ENVELOPE_BYTES, SESSION_COOKIE, SHARE_GONE, type RelyingParty, type SessionAuth } from "./account";
-import { issueChallenge } from "./challenge";
+import { issueChallenge, pairStub } from "./challenge";
 import { fail, json, parseObject } from "./http";
 import { INVITE_INVALID, invitationsStub } from "./invitations";
 import { rateLimit } from "./rate-limiter";
@@ -170,6 +170,29 @@ async function route(request: Request, env: Bindings): Promise<Response> {
       return new Response(null, { status: 302, headers: { Location: "/vault", "Cache-Control": "no-store" } });
     }
     return env.ASSETS.fetch(request);
+  }
+
+  if ((m = path.match(/^\/api\/v1\/pair\/(start|approve|poll)$/))) {
+    if (method !== "POST") return fail(405, "method not allowed");
+    const operation = m[1];
+    const limited = await rateLimit(env, operation === "start" ? "pairStart" : "pair", clientIp(request));
+    if (limited) return limited;
+    const max = operation === "approve" ? 256 : 64;
+    if (Number(request.headers.get("Content-Length") ?? 0) > max) return fail(413, "pairing request body too large");
+    const bytes = await readBody(request, max);
+    if (!bytes) return fail(413, "pairing request body too large");
+    const body = parseObject(bytes, operation === "approve" ? ["id", "box"] : ["id"]);
+    const id = body?.id;
+    if (typeof id !== "string" || b64urlDecode(id)?.length !== 32) return fail(400, "id must be unpadded base64url of 32 bytes");
+    if (operation === "approve") {
+      const box = body?.box;
+      if (typeof box !== "string" || b64urlDecode(box)?.length !== 141) return fail(400, "box must be unpadded base64url of 141 bytes");
+      const session = await readSession(request, url, true);
+      if (session instanceof Response) return session;
+      return accountStub(env, session.accountId).approvePair(session, id, box);
+    }
+    const stub = pairStub(env, id);
+    return operation === "start" ? stub.pairStart() : stub.pairPoll();
   }
 
   if (path === "/api/v1/accounts") {
@@ -447,13 +470,14 @@ export default {
     try {
       response = await route(request, env);
     } catch (err) {
-      console.error(err);
+      if (!new URL(request.url).pathname.startsWith("/api/v1/pair/")) console.error(err);
       response = fail(500, "internal error");
     }
     if (!new URL(request.url).pathname.startsWith("/api/")) return response;
     // The current release for the CLI's update hint; every /api/* answer carries it.
     const stated = new Response(response.body, response);
     stated.headers.set("Hort-Latest", npmPackage.version);
+    if (new URL(request.url).pathname.startsWith("/api/v1/pair/")) stated.headers.set("Cache-Control", "no-store");
     return stated;
   },
 } satisfies ExportedHandler<Bindings>;

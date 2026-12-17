@@ -22,7 +22,8 @@
   <li><strong>The server holds ciphertext only.</strong> Secret names, descriptions and values are encrypted on your device before they are sent. The server cannot decrypt them, and it cannot forge or change a revision, move one to another account, or replay an old passphrase slot (slots carry a signature by your account key and a version).</li>
   <li><strong>Two secrets are needed to open your data: passphrase plus Secret Key.</strong> The Secret Key is 128 bits and never leaves your devices. Someone who gets the passphrase slot from the server (it can be fetched without signing in, which is how the Emergency Kit works) still cannot brute-force the passphrase without the Secret Key. The passphrase is stretched with Argon2id.</li>
   <li><strong>Passkeys are bound to hort.pm.</strong> A phishing page on another domain cannot use them. Passkeys that support the PRF extension can unlock the vault in the browser without passphrase and Secret Key.</li>
-  <li><strong>The vault key stays in the browser.</strong> The web app keeps it in memory. To survive a reload within the lock time you picked (default 1 hour of idle time), it stores the vault key in the browser encrypted with a per-session unlock key that only the server hands out, only to your signed-in session, for that session. Neither the server alone nor the browser storage alone can open it. Signing out, choosing "immediately" or an ended session deletes it.</li>
+  <li><strong>Browser pairing grants full vault access.</strong> Approve only a request you started in your own terminal. Check the device name and enter the code from that terminal. A link and code sent by someone else can give them every secret. The browser encrypts the vault key for the requesting CLI using ephemeral P-256 ECDH, HKDF-SHA-256 and AES-256-GCM. The server relays the encrypted response once, within five minutes. The CLI keeps the vault key in its session until you lock it. Unlocking again requires browser approval or your Emergency Kit and passphrase.</li>
+  <li><strong>Browser storage.</strong> The web app keeps it in memory. To survive a reload within the lock time you picked (default 1 hour of idle time), it stores the vault key in the browser encrypted with a per-session unlock key that only the server hands out, only to your signed-in session, for that session. Neither the server alone nor the browser storage alone can open it. Signing out, choosing "immediately" or an ended session deletes it.</li>
   <li><strong>Data placement:</strong> each account lives in its own SQLite Durable Object in Cloudflare's EU jurisdiction.</li>
   <li><strong>A stolen locked device</strong> gives the thief the encrypted vault file and the Secret Key file, but not the passphrase. Revoking the device ends its server access.</li>
   <li><strong>Agents:</strong> the MCP tool <code>request_secret</code> sends your agent's request to the web app, where you enter the value. The value never enters the chat. It adds no read power, because an agent with shell access could already run <code>hort get</code>.</li>
@@ -42,7 +43,7 @@
 <p>The server can see:</p>
 <ul>
   <li>your account ID (random, no name or e-mail) and its creation time;</li>
-  <li>device names (you choose them with <code>--name</code>; the default is generic, such as <code>darwin-ab3d</code>), device and passkey public keys, and their created, last-seen and revoked times;</li>
+  <li>device names (you choose them with <code>--name</code>; interactive enrollment suggests your computer’s hostname), device and passkey public keys, and their created, last-seen and revoked times;</li>
   <li>number, size, order and arrival time of revisions, and which device pushed each one;</li>
   <li>that an agent request exists, its status, time and encrypted size;</li>
   <li>session timing, and IP addresses and request details as processed by Cloudflare (see <a href="/privacy">Privacy</a>).</li>
@@ -52,8 +53,8 @@
 
 <h2>Recovery</h2>
 <ul>
-  <li>Forgot the passphrase but a device is unlocked, or a passkey unlocks the web app: set a new one (<code>hort passphrase</code>, or in the web app under Access).</li>
-  <li>Lost the Secret Key but a device is unlocked: <code>hort kit</code> prints it again.</li>
+  <li>Forgot the passphrase but still have the Secret Key and an unlocked device or a passkey that unlocks the web app: set a new one (<code>hort passphrase</code>, or in the web app under Access).</li>
+  <li>Lost the Secret Key but an unlocked device still stores it: <code>hort kit</code> prints it again.</li>
   <li>Lost a locked device: <code>hort devices revoke &lt;id&gt;</code>. A thief still needs the passphrase to read a copied vault file.</li>
   <li>Lost both passphrase and Secret Key, with no unlocked device or passkey: <strong>the data cannot be recovered</strong>. Hort cannot help, by design.</li>
   <li>Vault key compromised: new account and rotation at the source, as above. <code>hort help recovery</code> says the same.</li>
